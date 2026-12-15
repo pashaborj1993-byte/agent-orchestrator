@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.2:3b"
     mock_latency_s: float = 0.0
 
+    # Memory embeddings: "auto" (OpenAI if key, else offline hashing), "openai", "ollama", "hash".
+    embeddings: str = "auto"
+    ollama_embed_model: str = "nomic-embed-text"
+
+    # Tools
+    enable_code_exec: bool = True
+    enable_web_search: bool = True
+
     # Readiness checks must be fast so a slow dependency can't pile up probes.
     dependency_timeout_s: float = 2.0
 

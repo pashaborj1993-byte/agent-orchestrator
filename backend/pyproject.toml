@@ -16,6 +16,7 @@ dependencies = [
   "langchain-openai>=1.8",
   "langchain-anthropic>=1.9",
   "langchain-ollama>=1.2",
+  "chromadb-client>=1.5",
 ]
 
 [dependency-groups]
@@ -24,6 +25,7 @@ dev = [
   "pytest-asyncio>=1.5",
   "ruff>=0.17",
   "mypy>=1.18",
+  "aiosqlite>=0.22.1",
 ]
 
 [build-system]

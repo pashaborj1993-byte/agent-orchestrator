@@ -11,6 +11,9 @@ x-env: &app-env
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   # auto = OpenAI -> Anthropic -> Ollama (only those with keys). Use "mock" to run offline.
   LLM_PROVIDERS: ${LLM_PROVIDERS:-auto}
+  EMBEDDINGS: ${EMBEDDINGS:-auto}
+  ENABLE_CODE_EXEC: ${ENABLE_CODE_EXEC:-true}
+  ENABLE_WEB_SEARCH: ${ENABLE_WEB_SEARCH:-true}
 
 services:
   api:

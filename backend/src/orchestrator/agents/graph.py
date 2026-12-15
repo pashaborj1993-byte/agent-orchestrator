@@ -1,6 +1,11 @@
-"""The supervisor graph: plan -> workers in parallel (fan-out) -> synthesize (fan-in)."""
+"""The supervisor graph.
 
+recall (memory) -> plan -> workers in parallel, each with a tool loop -> synthesize
+"""
+
+import logging
 import operator
+from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -8,8 +13,18 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Send
 
 from orchestrator.agents import prompts
-from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, WorkerOutput
+from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, WorkerStep
 from orchestrator.llm.base import LLM
+from orchestrator.memory.store import MemoryStore
+from orchestrator.tools.base import ToolRegistry
+
+log = logging.getLogger(__name__)
+
+
+class ToolTrace(TypedDict):
+    tool: str
+    input: str
+    output: str
 
 
 class WorkerResult(TypedDict):
@@ -18,10 +33,12 @@ class WorkerResult(TypedDict):
     instruction: str
     content: str
     confidence: float
+    tool_calls: list[ToolTrace]
 
 
 class State(TypedDict, total=False):
     task: str
+    memories: list[str]
     plan: Plan
     results: Annotated[list[WorkerResult], operator.add]
     answer: str
@@ -33,10 +50,35 @@ class WorkerInput(TypedDict):
     subtask: Subtask
 
 
-def build_graph(llm: LLM, **compile_kwargs: Any) -> CompiledStateGraph[Any, Any, Any, Any]:
+@dataclass
+class AgentDeps:
+    llm: LLM
+    tools: ToolRegistry
+    memory: MemoryStore | None = None
+    max_tool_steps: int = 4
+    recall_k: int = 3
+    recall_min_score: float = 0.35
+
+
+def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[Any, Any, Any, Any]:
+    llm = deps.llm
+
+    async def recall(state: State) -> State:
+        if deps.memory is None:
+            return {"memories": []}
+        try:
+            hits = await deps.memory.search(state["task"], k=deps.recall_k)
+        except Exception:  # memory is an optimisation; never fail a task over it
+            log.exception("memory recall failed")
+            return {"memories": []}
+        return {"memories": [h.text for h in hits if h.score >= deps.recall_min_score]}
+
     async def plan(state: State) -> State:
-        result = await llm.structured(prompts.SUPERVISOR, f"Task: {state['task']}", Plan)
-        return {"plan": result}
+        user = f"Task: {state['task']}"
+        if state.get("memories"):
+            past = "\n---\n".join(state["memories"])
+            user = f"{prompts.RECALL_HEADER}\n{past}\n\n{user}"
+        return {"plan": await llm.structured(prompts.SUPERVISOR, user, Plan)}
 
     def fan_out(state: State) -> list[Send]:
         return [
@@ -46,15 +88,34 @@ def build_graph(llm: LLM, **compile_kwargs: Any) -> CompiledStateGraph[Any, Any,
 
     async def worker(inp: WorkerInput) -> State:
         sub = inp["subtask"]
-        system = prompts.WORKERS[sub.worker] + prompts.WORKER_SUFFIX
-        user = f"Overall task: {inp['task']}\n\nYour part:\n{sub.instruction}"
-        out = await llm.structured(system, user, WorkerOutput)
+        tools = deps.tools.subset(prompts.WORKER_TOOLS[sub.worker])
+        system = prompts.WORKERS[sub.worker] + prompts.WORKER_SUFFIX.format(
+            max_steps=deps.max_tool_steps,
+            tool_names=", ".join(t.name for t in tools) or "(none)",
+            tool_docs="\n".join(f"- {t.name}: {t.description}" for t in tools),
+        )
+        transcript = f"Overall task: {inp['task']}\n\nYour part:\n{sub.instruction}"
+        traces: list[ToolTrace] = []
+        allowed = {t.name for t in tools}
+
+        step = await llm.structured(system, transcript, WorkerStep)
+        while step.tool_call is not None and len(traces) < deps.max_tool_steps:
+            call = step.tool_call
+            tool = deps.tools.get(call.tool) if call.tool in allowed else None
+            output = await tool.run(call.input) if tool else f"ERROR: unknown tool {call.tool!r}"
+            traces.append(ToolTrace(tool=call.tool, input=call.input, output=output))
+            transcript += f"\n\nCalled {call.tool}({call.input!r})\nObservation:\n{output}"
+            if len(traces) == deps.max_tool_steps:
+                transcript += "\n\nTool budget used up. Give your final result now."
+            step = await llm.structured(system, transcript, WorkerStep)
+
         result = WorkerResult(
             index=inp["index"],
             worker=sub.worker,
             instruction=sub.instruction,
-            content=out.content,
-            confidence=out.confidence,
+            content=step.content or step.thought,
+            confidence=step.confidence,
+            tool_calls=traces,
         )
         return {"results": [result]}
 
@@ -64,13 +125,15 @@ def build_graph(llm: LLM, **compile_kwargs: Any) -> CompiledStateGraph[Any, Any,
         out = await llm.structured(
             prompts.SYNTHESIZER, f"Task: {state['task']}\n\nResults:\n{material}", FinalAnswer
         )
-        return {"answer": out.answer, "results": []}
+        return {"answer": out.answer}
 
     g = StateGraph(State)
+    g.add_node("recall", recall)
     g.add_node("plan", plan)
     g.add_node("worker", worker)  # type: ignore[arg-type]
     g.add_node("synthesize", synthesize)
-    g.add_edge(START, "plan")
+    g.add_edge(START, "recall")
+    g.add_edge("recall", "plan")
     g.add_conditional_edges("plan", fan_out, ["worker"])
     g.add_edge("worker", "synthesize")
     g.add_edge("synthesize", END)

@@ -15,6 +15,20 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    env:
+      # Repository and API tests run against real Postgres in CI (SQLite locally).
+      TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
     defaults:
       run:
         working-directory: backend
@@ -36,8 +50,8 @@ jobs:
     needs: backend
     steps:
       - uses: actions/checkout@v5
-      - name: Start stack
-        run: docker compose up --build -d --wait --wait-timeout 180
+      - name: Start stack (offline mock model)
+        run: LLM_PROVIDERS=mock docker compose up --build -d --wait --wait-timeout 180
       - name: Readiness check
         run: |
           for i in $(seq 1 30); do
@@ -46,6 +60,11 @@ jobs:
           done
           docker compose logs
           exit 1
+      - name: End-to-end task
+        run: |
+          curl -fsS localhost:8080/tasks/run -H 'content-type: application/json' \
+            -d '{"task": "Research queues and write Python code"}' | tee out.json
+          python3 -c "import json; d=json.load(open('out.json')); assert d['status']=='completed', d"
       - name: Tear down
         if: always()
         run: docker compose down -v
