@@ -1,56 +1,57 @@
+import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi import FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from orchestrator import __version__
-from orchestrator.agents.graph import AgentDeps, build_graph
 from orchestrator.config import get_settings
-from orchestrator.deps import build_chroma, build_embedder, build_tools
+from orchestrator.dispatch import CeleryDispatcher, Dispatcher, QueueFullError
 from orchestrator.health import http_check, postgres_check, redis_check, run_checks
 from orchestrator.llm.base import AllProvidersFailedError
-from orchestrator.llm.factory import build_llm
-from orchestrator.service import TaskService
-from orchestrator.store.repository import TaskNotFoundError, TaskRepository
+from orchestrator.runtime import build_runtime
+from orchestrator.service import InvalidTransitionError, TaskService
+from orchestrator.store.repository import StaleVersionError, TaskNotFoundError
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    engine = create_async_engine(settings.database_url, pool_size=10, max_overflow=20)
-    redis = Redis.from_url(settings.redis_url)
-    http = httpx.AsyncClient(timeout=settings.dependency_timeout_s)
-    tool_http = httpx.AsyncClient(timeout=15)
-    app.state.checks = {
-        "postgres": postgres_check(engine),
-        "redis": redis_check(redis),
-        "chromadb": http_check(http, f"{settings.chroma_url}/api/v2/heartbeat"),
-    }
-    repo = TaskRepository(engine)
-    await repo.create_schema()
-    memory = await build_chroma(settings, build_embedder(settings))
-    deps = AgentDeps(
-        llm=build_llm(settings), tools=build_tools(settings, tool_http, memory), memory=memory
-    )
-    app.state.service = TaskService(repo, build_graph(deps), memory)
-    try:
+    async with AsyncExitStack() as stack:
+        rt = await build_runtime(settings, stack, pool_size=10)
+        http = await stack.enter_async_context(
+            httpx.AsyncClient(timeout=settings.dependency_timeout_s)
+        )
+        app.state.checks = {
+            "postgres": postgres_check(rt.engine),
+            "redis": redis_check(rt.redis),
+            "chromadb": http_check(http, f"{settings.chroma_url}/api/v2/heartbeat"),
+        }
+        app.state.service = rt.service
+        app.state.dispatcher = CeleryDispatcher(rt.redis, settings.max_queue_depth)
         yield
-    finally:
-        await tool_http.aclose()
-        await http.aclose()
-        await redis.aclose()
-        await engine.dispose()
 
 
 class TaskIn(BaseModel):
     task: str = Field(min_length=3, max_length=4000)
+
+
+class ReviewIn(BaseModel):
+    action: Literal["approve", "revise", "reject"]
+    feedback: str | None = Field(default=None, max_length=4000)
+    version: int = Field(description="The task version the reviewer saw.")
+
+
+class VersionIn(BaseModel):
+    version: int
 
 
 class TaskOut(BaseModel):
@@ -63,6 +64,8 @@ class TaskOut(BaseModel):
     results: list[dict[str, Any]]
     answer: str | None
     error: str | None
+    escalation: dict[str, Any] | None
+    attempts: int
     version: int
     created_at: datetime
     updated_at: datetime
@@ -70,10 +73,37 @@ class TaskOut(BaseModel):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Agent Orchestrator", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://localhost:3000"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     def service() -> TaskService:
         svc: TaskService = app.state.service
         return svc
+
+    def dispatcher() -> Dispatcher:
+        d: Dispatcher = app.state.dispatcher
+        return d
+
+    async def conflict(task_id: uuid.UUID, message: str) -> JSONResponse:
+        """409 with the current task, so an optimistic client can roll back to the truth."""
+        current = await service().repo.get(task_id)
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": message,
+                "task": TaskOut.model_validate(current).model_dump(mode="json"),
+            },
+        )
+
+    @app.exception_handler(TaskNotFoundError)
+    async def not_found(_: Request, __: TaskNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": "task not found"})
+
+    # -- health ----------------------------------------------------------------------
 
     @app.get("/health/live", tags=["health"])
     async def live() -> dict[str, str]:
@@ -89,25 +119,40 @@ def create_app() -> FastAPI:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"status": "ok" if healthy else "degraded", "checks": results}
 
-    @app.post("/tasks/run", tags=["tasks"], response_model=TaskOut)
-    async def run_task(body: TaskIn) -> Any:
-        """Store a task, run it through the agents and wait for the answer.
+    # -- tasks -------------------------------------------------------------------------
 
-        Milestone 4 adds a queued endpoint; this one stays for quick demos.
-        """
-        svc = service()
-        record = await svc.repo.create(body.task)
+    @app.post(
+        "/tasks",
+        tags=["tasks"],
+        response_model=TaskOut,
+        status_code=status.HTTP_202_ACCEPTED,
+        responses={429: {"description": "Queue full, retry later"}},
+    )
+    async def submit(body: TaskIn) -> Any:
+        """Queue a task for the workers and return at once (202)."""
         try:
-            return await svc.run(record.id)
+            await dispatcher().check_capacity()
+        except QueueFullError as exc:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS, "queue is full", headers={"Retry-After": "5"}
+            ) from exc
+        task = await service().submit(body.task)
+        await dispatcher().enqueue(task.id)
+        return task
+
+    @app.post("/tasks/run", tags=["tasks"], response_model=TaskOut)
+    async def run_now(body: TaskIn) -> Any:
+        """Run a task inside this request, skipping the queue. For demos and debugging."""
+        svc = service()
+        task = await svc.submit(body.task)
+        try:
+            return await svc.execute(task.id)
         except AllProvidersFailedError as exc:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.errors) from exc
 
     @app.get("/tasks/{task_id}", tags=["tasks"], response_model=TaskOut)
     async def get_task(task_id: uuid.UUID) -> Any:
-        try:
-            return await service().repo.get(task_id)
-        except TaskNotFoundError as exc:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "task not found") from exc
+        return await service().repo.get(task_id)
 
     @app.get("/tasks", tags=["tasks"], response_model=list[TaskOut])
     async def list_tasks(
@@ -115,6 +160,63 @@ def create_app() -> FastAPI:
     ) -> Any:
         """Newest first. Pass the last item's `created_at` as `before` for the next page."""
         return await service().repo.list(limit=limit, before=before)
+
+    @app.post(
+        "/tasks/{task_id}/review",
+        tags=["tasks"],
+        response_model=TaskOut,
+        responses={409: {"description": "Stale version or wrong status; body has the task"}},
+    )
+    async def review(task_id: uuid.UUID, body: ReviewIn) -> Any:
+        """Approve, revise (with feedback) or reject a task that is awaiting a human."""
+        try:
+            task = await service().review(task_id, body.version, body.action, body.feedback)
+        except StaleVersionError:
+            return await conflict(task_id, "task changed since you loaded it")
+        except InvalidTransitionError as exc:
+            return await conflict(task_id, str(exc))
+        await dispatcher().enqueue(task.id)
+        return task
+
+    @app.post("/tasks/{task_id}/cancel", tags=["tasks"], response_model=TaskOut)
+    async def cancel(task_id: uuid.UUID, body: VersionIn) -> Any:
+        try:
+            return await service().cancel(task_id, body.version)
+        except StaleVersionError:
+            return await conflict(task_id, "task changed since you loaded it")
+        except InvalidTransitionError as exc:
+            return await conflict(task_id, str(exc))
+
+    @app.get("/queue", tags=["ops"])
+    async def queue() -> dict[str, int]:
+        return {"depth": await dispatcher().depth(), "max": get_settings().max_queue_depth}
+
+    @app.get("/events", tags=["tasks"])
+    async def events(request: Request) -> StreamingResponse:
+        """Server-sent events for every task change. Works across API replicas (Redis)."""
+
+        async def stream() -> AsyncIterator[str]:
+            events = service().events.subscribe()
+            next_event = asyncio.ensure_future(anext(events))
+            try:
+                yield ": connected\n\n"
+                while not await request.is_disconnected():
+                    done, _ = await asyncio.wait({next_event}, timeout=15)
+                    if not done:
+                        yield ": keep-alive\n\n"
+                        continue
+                    event = next_event.result()
+                    yield f"event: task\ndata: {json.dumps(event, default=str)}\n\n"
+                    next_event = asyncio.ensure_future(anext(events))
+            finally:
+                next_event.cancel()
+                await events.aclose()  # type: ignore[attr-defined]
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return app
 

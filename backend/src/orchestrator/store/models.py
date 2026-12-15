@@ -42,6 +42,9 @@ class Task(Base):
     results: Mapped[list[dict[str, Any]]] = mapped_column(JsonType, default=list)
     answer: Mapped[str | None] = mapped_column(Text, default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    # Set while a human must review: what is uncertain, and later their decision.
+    escalation: Mapped[dict[str, Any] | None] = mapped_column(JsonType, default=None)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
     # Incremented on every write. Clients send it back to detect lost updates
     # (optimistic concurrency), which the UI's optimistic updates rely on.
     version: Mapped[int] = mapped_column(Integer, default=1)

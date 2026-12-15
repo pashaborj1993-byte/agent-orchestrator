@@ -1,6 +1,6 @@
 import asyncio
 
-from conftest import make_deps
+from conftest import make_deps, make_graph
 from fastapi.testclient import TestClient
 
 from orchestrator.agents.graph import build_graph
@@ -85,7 +85,7 @@ class OutOfOrder(MockLLM):
 
 def _rebuild(client: TestClient, llm: object) -> None:
     svc = client.app.state.service  # type: ignore[attr-defined]
-    svc.graph = build_graph(make_deps(llm))  # type: ignore[arg-type]
+    svc.graph = make_graph(llm)  # type: ignore[arg-type]
 
 
 def test_api_runs_task_persists_and_orders_results(client: TestClient) -> None:

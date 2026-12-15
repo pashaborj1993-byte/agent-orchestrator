@@ -1,0 +1,62 @@
+"""Builds the shared runtime (DB, memory, graph, service) for the API and the workers."""
+
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+
+import httpx
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from orchestrator.agents.graph import AgentDeps, build_graph
+from orchestrator.config import Settings
+from orchestrator.deps import build_chroma, build_embedder, build_tools
+from orchestrator.events import RedisEventBus
+from orchestrator.llm.factory import build_llm
+from orchestrator.service import TaskService
+from orchestrator.store.repository import TaskRepository
+
+
+@dataclass
+class Runtime:
+    engine: AsyncEngine
+    redis: Redis
+    service: TaskService
+
+
+async def build_runtime(s: Settings, stack: AsyncExitStack, *, pool_size: int) -> Runtime:
+    engine = create_async_engine(s.database_url, pool_size=pool_size, max_overflow=pool_size)
+    stack.push_async_callback(engine.dispose)
+    redis = Redis.from_url(s.redis_url)
+    stack.push_async_callback(redis.aclose)
+    tool_http = await stack.enter_async_context(httpx.AsyncClient(timeout=15))
+
+    repo = TaskRepository(engine)
+    await repo.create_schema()
+
+    # LangGraph checkpoints let a paused (human review) run resume on any worker.
+    pg_url = s.database_url.replace("postgresql+asyncpg://", "postgresql://")
+    pool = AsyncConnectionPool(
+        pg_url,
+        min_size=1,
+        max_size=pool_size,
+        open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    await pool.open()
+    stack.push_async_callback(pool.close)
+    checkpointer = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
+    await checkpointer.setup()
+
+    memory = await build_chroma(s, build_embedder(s))
+    deps = AgentDeps(
+        llm=build_llm(s),
+        tools=build_tools(s, tool_http, memory),
+        memory=memory,
+        escalation_threshold=s.escalation_threshold,
+    )
+    graph = build_graph(deps, checkpointer=checkpointer)
+    service = TaskService(repo, graph, memory, RedisEventBus(redis))
+    return Runtime(engine=engine, redis=redis, service=service)

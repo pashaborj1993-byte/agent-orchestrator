@@ -1,16 +1,17 @@
 """The supervisor graph.
 
-recall (memory) -> plan -> workers in parallel, each with a tool loop -> synthesize
+recall (memory) -> plan -> workers in parallel, each with a tool loop
+    -> review (pauses for a human if any worker is unsure) -> synthesize
 """
 
 import logging
 import operator
 from dataclasses import dataclass
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Send
+from langgraph.types import Send, interrupt
 
 from orchestrator.agents import prompts
 from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, WorkerStep
@@ -36,11 +37,17 @@ class WorkerResult(TypedDict):
     tool_calls: list[ToolTrace]
 
 
+class HumanDecision(TypedDict, total=False):
+    action: Literal["approve", "revise", "reject"]
+    feedback: str
+
+
 class State(TypedDict, total=False):
     task: str
     memories: list[str]
     plan: Plan
     results: Annotated[list[WorkerResult], operator.add]
+    human: HumanDecision
     answer: str
 
 
@@ -58,6 +65,8 @@ class AgentDeps:
     max_tool_steps: int = 4
     recall_k: int = 3
     recall_min_score: float = 0.35
+    # Below this, a worker's result is shown to a human before the answer is written.
+    escalation_threshold: float = 0.6
 
 
 def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[Any, Any, Any, Any]:
@@ -119,22 +128,47 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
         )
         return {"results": [result]}
 
+    def review(state: State) -> State:
+        """Human-in-the-loop. `interrupt` checkpoints the graph and stops; the run resumes
+        here with the human's decision (possibly hours later, on another worker)."""
+        unsure = [r for r in state["results"] if r["confidence"] < deps.escalation_threshold]
+        if not unsure:
+            return {}
+        decision: HumanDecision = interrupt(
+            {
+                "reason": "low_confidence",
+                "threshold": deps.escalation_threshold,
+                "items": [
+                    {k: r[k] for k in ("index", "worker", "instruction", "content", "confidence")}
+                    for r in sorted(unsure, key=lambda r: r["index"])
+                ],
+            }
+        )
+        return {"human": decision}
+
+    def after_review(state: State) -> str:
+        return END if state.get("human", {}).get("action") == "reject" else "synthesize"
+
     async def synthesize(state: State) -> State:
         ordered = sorted(state["results"], key=lambda r: r["index"])
         material = "\n\n".join(f"## {r['worker']}\n{r['content']}" for r in ordered)
-        out = await llm.structured(
-            prompts.SYNTHESIZER, f"Task: {state['task']}\n\nResults:\n{material}", FinalAnswer
-        )
+        user = f"Task: {state['task']}\n\nResults:\n{material}"
+        feedback = state.get("human", {}).get("feedback")
+        if feedback:
+            user += f"\n\n{prompts.HUMAN_FEEDBACK_HEADER}\n{feedback}"
+        out = await llm.structured(prompts.SYNTHESIZER, user, FinalAnswer)
         return {"answer": out.answer}
 
     g = StateGraph(State)
     g.add_node("recall", recall)
     g.add_node("plan", plan)
     g.add_node("worker", worker)  # type: ignore[arg-type]
+    g.add_node("review", review)
     g.add_node("synthesize", synthesize)
     g.add_edge(START, "recall")
     g.add_edge("recall", "plan")
     g.add_conditional_edges("plan", fan_out, ["worker"])
-    g.add_edge("worker", "synthesize")
+    g.add_edge("worker", "review")
+    g.add_conditional_edges("review", after_review, ["synthesize", END])
     g.add_edge("synthesize", END)
     return g.compile(**compile_kwargs)

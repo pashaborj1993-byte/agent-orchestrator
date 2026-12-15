@@ -5,7 +5,7 @@ A multi-agent system where a **supervisor agent** breaks a task into parts and h
 they are unsure. Tasks run on a queue, so traffic spikes slow things down instead of
 crashing anything.
 
-> Status: milestone 3 of 6 (tools and memory). See the [roadmap](#roadmap).
+> Status: milestone 4 of 6 (task queue and human review). See the [roadmap](#roadmap).
 
 ## Architecture (target)
 
@@ -38,7 +38,12 @@ No API keys? Run a local model instead:
 |---|---|
 | `GET /health/live` | Process is up (never touches dependencies) |
 | `GET /health/ready` | Postgres, Redis and ChromaDB all answer; `503` otherwise |
-| `POST /tasks/run` | Run a task through the agents and wait for the answer |
+| `POST /tasks` | Queue a task; returns `202` at once, or `429` + `Retry-After` if the queue is full |
+| `POST /tasks/{id}/review` | Approve, revise (with feedback) or reject a task waiting for a human |
+| `POST /tasks/{id}/cancel` | Cancel a queued or waiting task |
+| `GET /events` | Server-sent events for every task change (live UI) |
+| `GET /queue` | Current queue depth |
+| `POST /tasks/run` | Run a task inside the request, skipping the queue (demos) |
 | `GET /tasks/{id}` | One task with its plan, each worker's tool calls and the answer |
 | `GET /tasks?limit=&before=` | Newest first, keyset pagination |
 | `GET /docs` | OpenAPI docs |
@@ -49,6 +54,10 @@ Try it with no keys and no model download (offline mock model):
 LLM_PROVIDERS=mock docker compose up --build
 curl -s localhost:8080/tasks/run -H 'content-type: application/json' \
   -d '{"task": "Research Redis vs Postgres queues and write Python code for one"}'
+
+# Or queue it like production traffic, and watch it live:
+curl -N localhost:8080/events &
+curl -s localhost:8080/tasks -H 'content-type: application/json' -d '{"task": "Write a haiku"}'
 ```
 
 ## How the agents work
@@ -59,7 +68,11 @@ flowchart LR
     P -->|Send| R[researcher]
     P -->|Send| C[coder]
     P -->|Send| W[writer]
-    R & C & W --> Y[Supervisor: synthesize]
+    R & C & W --> V{Anyone unsure?}
+    V -->|no| Y[Supervisor: synthesize]
+    V -->|yes| H[[Pause: human review]]
+    H -->|approve / revise| Y
+    H -->|reject| X([cancelled])
     Y --> E([answer])
 ```
 
@@ -72,6 +85,44 @@ flowchart LR
 3. **Synthesize.** Results are put back in plan order (whatever order they finished in) and
    combined into one answer. The task, plan, every tool call and the answer are stored in
    PostgreSQL, and the task and answer are added to ChromaDB for future recall.
+
+4. **Review.** If any worker's confidence is under `ESCALATION_THRESHOLD` (0.6), the graph
+   **pauses** with LangGraph's `interrupt` and the task becomes `awaiting_human`. The
+   checkpoint is in Postgres, so the run can resume hours later on any worker. The reviewer
+   can approve, revise (their notes override the workers) or reject.
+
+## Queue and task lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: POST /tasks (202)
+    queued --> running: worker claims it
+    running --> completed
+    running --> failed
+    running --> awaiting_human: a worker is unsure
+    awaiting_human --> queued: review (approve / revise / reject)
+    queued --> cancelled: cancel
+    awaiting_human --> cancelled: cancel
+    running --> queued: all model providers down, retry with backoff
+```
+
+- **API never runs agents.** It stores the task, puts its id on a Redis queue and answers
+  `202`. Celery workers do the slow work, so the API stays fast whatever the load.
+- **Backpressure.** If more than `MAX_QUEUE_DEPTH` tasks are waiting, new ones get `429`
+  with `Retry-After` instead of piling up and timing out.
+- **Scale out.** `docker compose up --scale worker=8`. Workers share nothing but Redis and
+  Postgres.
+- **At-least-once, run-once.** Messages are acknowledged only after the task finishes, so a
+  crashed worker's task is redelivered. Each run starts with a compare-and-set from
+  `queued` to `running`, so a duplicate delivery is a no-op.
+- **Retries.** If every model provider is down, the task goes back to `queued` and retries
+  after 10 s, 20 s and 40 s. Other errors fail the task at once with the error stored.
+- **Time limits.** 300 s soft limit per run, hard kill 30 s later.
+- **Optimistic concurrency.** Review and cancel must send the `version` the client saw. If
+  someone else changed the task first, the API answers `409` with the current task, so the
+  client can roll back. Two reviewers clicking at once: exactly one wins.
+- **Live updates.** Every change is published on Redis pub/sub and streamed on
+  `GET /events`, so any API replica can serve any browser.
 
 ### Tools
 
@@ -126,7 +177,7 @@ make -C .. test lint
 - [x] **M1** Skeleton: FastAPI, Docker Compose, health checks, CI
 - [x] **M2** LangGraph supervisor and workers, model fallback chain
 - [x] **M3** Tools and memory (PostgreSQL + ChromaDB)
-- [ ] **M4** Celery queue, retries, human-in-the-loop escalation
+- [x] **M4** Celery queue, retries, human-in-the-loop escalation
 - [ ] **M5** React UI with optimistic updates and rollback
 - [ ] **M6** Load tests with measured thresholds
 

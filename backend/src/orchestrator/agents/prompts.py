@@ -31,3 +31,6 @@ SYNTHESIZER = """You are the supervisor. Combine your workers' results into one 
 for the user. Resolve contradictions, keep it concise and do not mention the workers."""
 
 RECALL_HEADER = "Relevant past tasks (from memory; reuse what helps, ignore what doesn't):"
+
+HUMAN_FEEDBACK_HEADER = """A human reviewer checked the uncertain parts. Their notes override the
+workers where they disagree:"""

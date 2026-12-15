@@ -60,11 +60,18 @@ jobs:
           done
           docker compose logs
           exit 1
-      - name: End-to-end task
+      - name: End-to-end task through the queue
         run: |
-          curl -fsS localhost:8080/tasks/run -H 'content-type: application/json' \
-            -d '{"task": "Research queues and write Python code"}' | tee out.json
-          python3 -c "import json; d=json.load(open('out.json')); assert d['status']=='completed', d"
+          id=$(curl -fsS localhost:8080/tasks -H 'content-type: application/json' \
+            -d '{"task": "Write Python code to sum a list"}' | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
+          for i in $(seq 1 30); do
+            s=$(curl -fsS localhost:8080/tasks/$id | python3 -c "import json,sys; print(json.load(sys.stdin)['status'])")
+            echo "status: $s"
+            [ "$s" = completed ] && exit 0
+            sleep 2
+          done
+          docker compose logs worker
+          exit 1
       - name: Tear down
         if: always()
         run: docker compose down -v

@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     embeddings: str = "auto"
     ollama_embed_model: str = "nomic-embed-text"
 
+    # Queue and human review
+    max_queue_depth: int = 1000
+    task_soft_timeout_s: int = 300
+    escalation_threshold: float = 0.6
+
     # Tools
     enable_code_exec: bool = True
     enable_web_search: bool = True
