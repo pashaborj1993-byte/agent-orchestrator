@@ -43,7 +43,10 @@ def _init(**_: Any) -> None:
     _loop = asyncio.new_event_loop()
     asyncio.set_event_loop(_loop)
     _stack = AsyncExitStack()
-    _runtime = _loop.run_until_complete(build_runtime(settings, _stack, pool_size=2))
+    # A prefork process runs one task at a time: 1 (+1 overflow) + 1 connections is enough.
+    _runtime = _loop.run_until_complete(
+        build_runtime(settings, _stack, pool_size=1, checkpoint_pool_size=1)
+    )
 
 
 @worker_process_shutdown.connect

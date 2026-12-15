@@ -39,3 +39,15 @@ def test_ready_degraded(client: TestClient) -> None:
 async def test_run_checks_times_out_hung_dependency() -> None:
     results = await run_checks({"slow": _hang, "fast": _ok}, timeout_s=0.05)
     assert results == {"slow": "timeout", "fast": "ok"}
+
+
+def test_database_exhaustion_returns_503_not_500(client: TestClient) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    async def exhausted(*_: object, **__: object) -> None:
+        raise OperationalError("SELECT 1", {}, Exception("too many clients already"))
+
+    client.app.state.service.repo.list = exhausted  # type: ignore[attr-defined]
+    resp = client.get("/tasks")
+    assert resp.status_code == 503
+    assert resp.headers["retry-after"] == "2"

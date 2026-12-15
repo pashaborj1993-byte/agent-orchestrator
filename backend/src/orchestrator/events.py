@@ -1,13 +1,23 @@
-"""Task events for live UIs. Redis pub/sub fans them out across API replicas."""
+"""Task events for live UIs.
+
+Each API process holds ONE Redis subscription and fans events out to its own browser
+connections in memory. (A Redis subscription per browser would hit Redis' connection
+limit at a few hundred viewers; this way 1,000 viewers cost one Redis connection.)
+"""
 
 import asyncio
+import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator
 from typing import Any, Protocol
 
 from redis.asyncio import Redis
 
+log = logging.getLogger(__name__)
+
 CHANNEL = "task-events"
+QUEUE_SIZE = 256  # per viewer; a viewer that falls this far behind gets disconnected
 
 
 class EventBus(Protocol):
@@ -15,40 +25,90 @@ class EventBus(Protocol):
     def subscribe(self) -> AsyncIterator[dict[str, Any]]: ...
 
 
+class SlowConsumerError(Exception):
+    pass
+
+
+class _Fanout:
+    """In-process broadcast to many subscribers with bounded per-subscriber queues."""
+
+    def __init__(self) -> None:
+        self._subs: set[asyncio.Queue[dict[str, Any] | None]] = set()
+
+    @property
+    def subscribers(self) -> int:
+        return len(self._subs)
+
+    def deliver(self, event: dict[str, Any]) -> None:
+        for q in list(self._subs):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                # Never let one slow browser hold up the rest: drop it; EventSource reconnects.
+                self._subs.discard(q)
+                with contextlib.suppress(asyncio.QueueFull):
+                    q.get_nowait()
+                    q.put_nowait(None)
+
+    async def stream(self) -> AsyncIterator[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
+        self._subs.add(q)
+        try:
+            while (event := await q.get()) is not None:
+                yield event
+            raise SlowConsumerError
+        finally:
+            self._subs.discard(q)
+
+
 class RedisEventBus:
     def __init__(self, redis: Redis) -> None:
         self._redis = redis
+        self._fanout = _Fanout()
+        self._listener: asyncio.Task[None] | None = None
 
     async def publish(self, event: dict[str, Any]) -> None:
         await self._redis.publish(CHANNEL, json.dumps(event, default=str))
 
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
-        pubsub = self._redis.pubsub()
-        await pubsub.subscribe(CHANNEL)
-        try:
-            async for msg in pubsub.listen():
-                if msg["type"] == "message":
-                    yield json.loads(msg["data"])
-        finally:
-            await pubsub.unsubscribe(CHANNEL)
-            await pubsub.aclose()
+        if self._listener is None or self._listener.done():
+            self._listener = asyncio.create_task(self._listen())
+        async for event in self._fanout.stream():
+            yield event
+
+    async def _listen(self) -> None:
+        backoff = 0.5
+        while True:
+            try:
+                async with self._redis.pubsub() as pubsub:
+                    await pubsub.subscribe(CHANNEL)
+                    backoff = 0.5
+                    async for msg in pubsub.listen():
+                        if msg["type"] == "message":
+                            self._fanout.deliver(json.loads(msg["data"]))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("event listener lost Redis; reconnecting in %.1fs", backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 10)
+
+    async def close(self) -> None:
+        if self._listener:
+            self._listener.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._listener
 
 
 class InMemoryEventBus:
     def __init__(self) -> None:
         self.history: list[dict[str, Any]] = []
-        self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._fanout = _Fanout()
 
     async def publish(self, event: dict[str, Any]) -> None:
         self.history.append(event)
-        for q in self._subs:
-            q.put_nowait(event)
+        self._fanout.deliver(event)
 
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self._subs.add(q)
-        try:
-            while True:
-                yield await q.get()
-        finally:
-            self._subs.discard(q)
+        async for event in self._fanout.stream():
+            yield event

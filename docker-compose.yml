@@ -50,6 +50,8 @@ services:
 
   postgres:
     image: postgres:17-alpine
+    # Connection budget: API processes x 22 + worker processes x 3 must stay below this.
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_USER: orchestrator
       POSTGRES_PASSWORD: orchestrator

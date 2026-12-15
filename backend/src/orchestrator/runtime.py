@@ -26,8 +26,14 @@ class Runtime:
     service: TaskService
 
 
-async def build_runtime(s: Settings, stack: AsyncExitStack, *, pool_size: int) -> Runtime:
-    engine = create_async_engine(s.database_url, pool_size=pool_size, max_overflow=pool_size)
+async def build_runtime(
+    s: Settings, stack: AsyncExitStack, *, pool_size: int, checkpoint_pool_size: int
+) -> Runtime:
+    """Every process opens at most pool_size * 2 + checkpoint_pool_size Postgres connections.
+    Keep (API processes + worker processes) * that number under Postgres max_connections."""
+    engine = create_async_engine(
+        s.database_url, pool_size=pool_size, max_overflow=pool_size, pool_timeout=5
+    )
     stack.push_async_callback(engine.dispose)
     redis = Redis.from_url(s.redis_url)
     stack.push_async_callback(redis.aclose)
@@ -41,7 +47,8 @@ async def build_runtime(s: Settings, stack: AsyncExitStack, *, pool_size: int) -
     pool = AsyncConnectionPool(
         pg_url,
         min_size=1,
-        max_size=pool_size,
+        max_size=checkpoint_pool_size,
+        timeout=10,
         open=False,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     )
@@ -58,5 +65,7 @@ async def build_runtime(s: Settings, stack: AsyncExitStack, *, pool_size: int) -
         escalation_threshold=s.escalation_threshold,
     )
     graph = build_graph(deps, checkpointer=checkpointer)
-    service = TaskService(repo, graph, memory, RedisEventBus(redis))
+    events = RedisEventBus(redis)
+    stack.push_async_callback(events.close)
+    service = TaskService(repo, graph, memory, events)
     return Runtime(engine=engine, redis=redis, service=service)

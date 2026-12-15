@@ -1,0 +1,4 @@
+1000 streams open in 1.2s
+all 1000 clients got the event: p50=138 ms p99=259 ms max=259 ms
+5000 streams open in 11.1s
+all 5000 clients got the event: p50=920 ms p99=3767 ms max=3771 ms

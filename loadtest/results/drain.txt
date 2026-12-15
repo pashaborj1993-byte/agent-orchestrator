@@ -1,0 +1,4 @@
+workers=4 n=200 completed=200 submit_all=0.72s drain=105.9s throughput=1.9 tasks/s latency p50=53.5s p95=100.7s max=104.9s
+workers=8 n=200 completed=200 submit_all=0.67s drain=53.4s throughput=3.7 tasks/s latency p50=27.3s p95=50.2s max=52.3s
+workers=16 n=200 completed=200 submit_all=0.85s drain=27.8s throughput=7.2 tasks/s latency p50=14.5s p95=25.1s max=26.9s
+workers=32 n=400 completed=400 submit_all=1.56s drain=28.8s throughput=13.9 tasks/s latency p50=14.2s p95=25.0s max=26.7s

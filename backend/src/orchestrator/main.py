@@ -11,10 +11,13 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as SATimeoutError
 
 from orchestrator import __version__
 from orchestrator.config import get_settings
 from orchestrator.dispatch import CeleryDispatcher, Dispatcher, QueueFullError
+from orchestrator.events import SlowConsumerError
 from orchestrator.health import http_check, postgres_check, redis_check, run_checks
 from orchestrator.llm.base import AllProvidersFailedError
 from orchestrator.runtime import build_runtime
@@ -26,7 +29,8 @@ from orchestrator.store.repository import StaleVersionError, TaskNotFoundError
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     async with AsyncExitStack() as stack:
-        rt = await build_runtime(settings, stack, pool_size=10)
+        # The API never runs the graph except for /tasks/run, so its checkpoint pool is tiny.
+        rt = await build_runtime(settings, stack, pool_size=10, checkpoint_pool_size=2)
         http = await stack.enter_async_context(
             httpx.AsyncClient(timeout=settings.dependency_timeout_s)
         )
@@ -97,6 +101,14 @@ def create_app() -> FastAPI:
                 "detail": message,
                 "task": TaskOut.model_validate(current).model_dump(mode="json"),
             },
+        )
+
+    @app.exception_handler(OperationalError)
+    @app.exception_handler(SATimeoutError)
+    async def db_overloaded(_: Request, __: Exception) -> JSONResponse:
+        """Database out of connections or unreachable: tell clients to back off, not 500."""
+        return JSONResponse(
+            status_code=503, content={"detail": "database busy"}, headers={"Retry-After": "2"}
         )
 
     @app.exception_handler(TaskNotFoundError)
@@ -205,7 +217,10 @@ def create_app() -> FastAPI:
                     if not done:
                         yield ": keep-alive\n\n"
                         continue
-                    event = next_event.result()
+                    try:
+                        event = next_event.result()
+                    except SlowConsumerError:
+                        return  # fell too far behind; the browser reconnects and refetches
                     yield f"event: task\ndata: {json.dumps(event, default=str)}\n\n"
                     next_event = asyncio.ensure_future(anext(events))
             finally:

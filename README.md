@@ -5,15 +5,24 @@ A multi-agent system where a **supervisor agent** breaks a task into parts and h
 they are unsure. Tasks run on a queue, so traffic spikes slow things down instead of
 crashing anything.
 
-> Status: milestone 5 of 6 (React UI).
+**Stack:** LangGraph · FastAPI · Celery + Redis · PostgreSQL · ChromaDB · React 19 +
+TanStack Query · OpenAI / Anthropic / Ollama · Docker Compose
 
-![Human review in the UI](docs/ui-review.png) See the [roadmap](#roadmap).
+![Human review in the UI](docs/ui-review.png)
 
-## Architecture (target)
+**Highlights**
+- Supervisor plans, workers run **in parallel**, each with its own tools
+- **Human-in-the-loop**: unsure results pause the run; it resumes after review, on any worker
+- **Model fallback** with circuit breakers: OpenAI → Anthropic → local Ollama
+- **Queue with backpressure**: spikes get `429`, never timeouts; workers scale linearly
+- **Optimistic UI** with rollback and version checks; live updates over SSE
+- **Load-tested**: thresholds below are measured, and the tests found two real limits
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    UI[React UI] -->|REST + SSE| API[FastAPI]
+    UI[React UI + nginx] -->|REST + SSE| API[FastAPI]
     API -->|enqueue| Q[(Redis)]
     Q --> W1[Celery worker]
     Q --> W2[Celery worker]
@@ -24,6 +33,44 @@ flowchart LR
     G --> CH[(ChromaDB<br/>semantic memory)]
     G --> LLM{{OpenAI → Anthropic → Ollama}}
 ```
+
+## Performance: measured, not claimed
+
+One 4-vCPU VM ran everything, including the load generator, with a mock model at 0.5 s per
+call. Method and raw results are in [`loadtest/`](loadtest/).
+
+| What | Result |
+|---|---|
+| **API, 50 users** | 467 req/s, p99 **18 ms**, 0 errors |
+| **API, 100 users** | 857 req/s, p99 94 ms (submit p99 120 ms), 0 errors |
+| **API, 200 users** | 969 req/s, p99 320 ms, 0 errors. This is the limit of one 4-core box. |
+| **Overload** (200 users, queue limit 200) | 14,481 submits: 304 accepted, the rest got a fast `429` (p99 170 ms). 0 errors, 0 timeouts |
+| **Worker scaling** | 4 → 8 → 16 → 32 worker processes: **1.9 → 3.7 → 7.2 → 13.9 tasks/s**, almost linear |
+| **Live viewers** | 1,000 open streams: every viewer saw a new task in p99 **259 ms**. 5,000 streams: p99 3.8 s, all delivered |
+
+### Thresholds and what to do at each
+
+| Limit | Where it hits | What happens | Fix |
+|---|---|---|---|
+| API CPU | ~950 req/s per 4 cores | Latency rises, nothing fails | Add API replicas behind a load balancer (stateless) |
+| Queue backlog | `MAX_QUEUE_DEPTH` (default 1,000) | New tasks get `429` + `Retry-After` | Add workers, or raise the limit |
+| Worker throughput | concurrency ÷ task time (≈ 2 s here, 10 to 60 s with real models) | Tasks wait longer in the queue | `docker compose up --scale worker=N` |
+| Postgres connections | `max_connections` (200) | API returns `503` + `Retry-After`, not `500` | Budget: API processes × 22 + worker processes × 3. Beyond ~60 worker processes, add PgBouncer |
+| Model provider rate limits | Your provider's tier | Fallback to the next provider, then retry with backoff | Higher tier, or more providers in the chain |
+
+With real models, the model is the bottleneck, not this system: a 30-second task on 32
+worker processes gives about 1 task/s (3,600 an hour) per machine.
+
+### Problems the load tests found (and fixed)
+
+1. **Postgres ran out of connections at 32 workers.** Each worker process had opened up to
+   7 connections. Now each opens at most 3, the API answers `503` instead of `500` when the
+   database is saturated, and the README states the connection budget.
+2. **Live updates failed at about 800 viewers.** Each browser had its own Redis
+   subscription, so Redis refused new connections. Now each API process keeps **one**
+   subscription and fans events out in memory. 5,000 viewers use 2 Redis connections. A
+   viewer that falls 256 events behind is disconnected so it can't slow the others.
+   Browsers reconnect on their own.
 
 ## Quick start
 
@@ -93,6 +140,46 @@ flowchart LR
    checkpoint is in Postgres, so the run can resume hours later on any worker. The reviewer
    can approve, revise (their notes override the workers) or reject.
 
+### Tools
+
+Each worker runs a short loop: call one tool, read the result, repeat, then answer. It has
+a budget of 4 tool calls, and tool errors come back as text so the agent can recover.
+
+| Worker | Tools |
+|---|---|
+| researcher | `web_search` (Wikipedia API, no key), `memory_search` |
+| coder | `run_python`, `calculator` |
+| writer | `memory_search` |
+
+- `calculator` walks the Python AST and allows only numbers and math operators: no `eval`.
+- `run_python` runs code in a separate process with CPU, memory, file size and process
+  limits, a 5 s timeout, an empty temp directory and **no environment variables** (so no API
+  keys). That limits damage but is not a full sandbox: run workers in a locked-down
+  container, or set `ENABLE_CODE_EXEC=false`.
+
+### Memory
+
+| Store | Holds | Why |
+|---|---|---|
+| PostgreSQL | tasks, status, plan, results, tool calls, answer | Source of truth, queryable |
+| ChromaDB | task + answer embeddings | "Have we done something like this before?" |
+
+Embeddings use OpenAI when a key is set. Otherwise they use an offline hashing embedder, so
+the demo needs no downloads (set `EMBEDDINGS=ollama` for a local semantic model). Memory is
+best effort: if ChromaDB is down, tasks still run, just without recall.
+
+Every task row has a `version` that goes up on each write. Updates can require the version
+the client last saw, so two writers can't silently overwrite each other. The UI's optimistic
+updates (milestone 5) are built on this.
+
+### Model fallback
+
+Every model call goes through `FallbackLLM`: OpenAI, then Anthropic, then a local Ollama
+model. A provider that errors or times out is skipped for that call. After 3 failures in a
+row its **circuit breaker** opens and it is skipped for 30 s, so a provider outage doesn't add
+a timeout to every request. If every provider fails, the API answers `503` with each
+provider's error.
+
 ## Queue and task lifecycle
 
 ```mermaid
@@ -155,46 +242,6 @@ These flows have unit tests (Vitest) and were checked in Chrome against the real
 (`scripts/ui-demo.mjs`): the new task showed in about 5 ms and the review panel closed in
 about 70 ms, before the server replied.
 
-### Tools
-
-Each worker runs a short loop: call one tool, read the result, repeat, then answer. It has
-a budget of 4 tool calls, and tool errors come back as text so the agent can recover.
-
-| Worker | Tools |
-|---|---|
-| researcher | `web_search` (Wikipedia API, no key), `memory_search` |
-| coder | `run_python`, `calculator` |
-| writer | `memory_search` |
-
-- `calculator` walks the Python AST and allows only numbers and math operators: no `eval`.
-- `run_python` runs code in a separate process with CPU, memory, file size and process
-  limits, a 5 s timeout, an empty temp directory and **no environment variables** (so no API
-  keys). That limits damage but is not a full sandbox: run workers in a locked-down
-  container, or set `ENABLE_CODE_EXEC=false`.
-
-### Memory
-
-| Store | Holds | Why |
-|---|---|---|
-| PostgreSQL | tasks, status, plan, results, tool calls, answer | Source of truth, queryable |
-| ChromaDB | task + answer embeddings | "Have we done something like this before?" |
-
-Embeddings use OpenAI when a key is set. Otherwise they use an offline hashing embedder, so
-the demo needs no downloads (set `EMBEDDINGS=ollama` for a local semantic model). Memory is
-best effort: if ChromaDB is down, tasks still run, just without recall.
-
-Every task row has a `version` that goes up on each write. Updates can require the version
-the client last saw, so two writers can't silently overwrite each other. The UI's optimistic
-updates (milestone 5) are built on this.
-
-### Model fallback
-
-Every model call goes through `FallbackLLM`: OpenAI, then Anthropic, then a local Ollama
-model. A provider that errors or times out is skipped for that call. After 3 failures in a
-row its **circuit breaker** opens and it is skipped for 30 s, so a provider outage doesn't add
-a timeout to every request. If every provider fails, the API answers `503` with each
-provider's error.
-
 ## Development
 
 ```bash
@@ -203,14 +250,14 @@ uv sync
 make -C .. test lint
 ```
 
-## Roadmap
+## Milestones
 
 - [x] **M1** Skeleton: FastAPI, Docker Compose, health checks, CI
 - [x] **M2** LangGraph supervisor and workers, model fallback chain
 - [x] **M3** Tools and memory (PostgreSQL + ChromaDB)
 - [x] **M4** Celery queue, retries, human-in-the-loop escalation
 - [x] **M5** React UI with optimistic updates and rollback
-- [ ] **M6** Load tests with measured thresholds
+- [x] **M6** Load tests with measured thresholds
 
 ## License
 
