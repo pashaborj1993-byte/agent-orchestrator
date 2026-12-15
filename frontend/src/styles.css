@@ -1,0 +1,63 @@
+:root {
+  --bg: #f7f7f8; --panel: #fff; --text: #1d1d22; --muted: #6b6b76; --border: #e3e3e8;
+  --accent: #4f46e5; --danger: #c0392b; --ok: #1e8e3e; --warn: #b26a00;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text); background: var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111114; --panel: #1a1a1f; --text: #ececf1; --muted: #9a9aa6; --border: #2c2c34; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+pre { white-space: pre-wrap; word-break: break-word; font-size: 13px; background: var(--bg);
+  padding: 8px 10px; border-radius: 6px; margin: 6px 0; }
+button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--accent);
+  background: var(--accent); color: #fff; padding: 6px 12px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
+button.link { background: none; border: none; color: var(--muted); text-decoration: underline; padding: 0; }
+textarea { width: 100%; font: inherit; padding: 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); resize: vertical; }
+.muted { color: var(--muted); } .small { font-size: 12px; }
+.error { color: var(--danger); }
+
+.top { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.top h1 { font-size: 18px; margin: 0; margin-right: auto; }
+.live.on { color: var(--ok); } .live.off { color: var(--muted); } .live { font-size: 13px; }
+
+.layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: calc(100vh - 53px); }
+.sidebar { border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; background: var(--panel); }
+.content { padding: 24px; overflow-y: auto; }
+@media (max-width: 760px) { .layout { grid-template-columns: 1fr; height: auto; } }
+
+.task-form { display: grid; gap: 8px; margin-bottom: 16px; }
+.task-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.task-item { width: 100%; text-align: left; background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); display: grid; gap: 6px; padding: 10px; transition: opacity .2s; }
+.task-item.selected { border-color: var(--accent); }
+.task-item.pending { opacity: .6; }
+.task-text { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.task-meta { display: flex; gap: 8px; align-items: center; }
+
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); }
+.badge-running { color: var(--accent); border-color: var(--accent); }
+.badge-awaiting_human { color: var(--warn); border-color: var(--warn); }
+.badge-completed { color: var(--ok); border-color: var(--ok); }
+.badge-failed, .badge-cancelled { color: var(--muted); }
+.badge-pending { border-style: dashed; }
+
+.detail-head h2 { margin: 0 0 8px; font-size: 20px; }
+.detail-meta { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+.answer { white-space: pre-wrap; background: var(--panel); border: 1px solid var(--border); padding: 12px; border-radius: 8px; }
+.results { padding-left: 20px; display: grid; gap: 12px; }
+.review-head { display: flex; justify-content: space-between; }
+.confidence { font-size: 12px; color: var(--muted); }
+.tool summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.review { border: 1px solid var(--warn); border-radius: 8px; padding: 16px; margin-bottom: 20px; background: var(--panel); }
+.review h3 { margin-top: 0; }
+.review-item { border-top: 1px solid var(--border); padding-top: 8px; margin-bottom: 8px; }
+.actions { display: flex; gap: 8px; margin-top: 8px; }
+
+.toasts { position: fixed; bottom: 16px; right: 16px; display: grid; gap: 8px; z-index: 10; }
+.toast { padding: 10px 14px; border-radius: 8px; color: #fff; max-width: 360px; box-shadow: 0 4px 12px rgba(0,0,0,.2); }
+.toast-ok { background: var(--ok); } .toast-error { background: var(--danger); }

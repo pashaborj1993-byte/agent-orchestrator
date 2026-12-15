@@ -5,7 +5,9 @@ A multi-agent system where a **supervisor agent** breaks a task into parts and h
 they are unsure. Tasks run on a queue, so traffic spikes slow things down instead of
 crashing anything.
 
-> Status: milestone 4 of 6 (task queue and human review). See the [roadmap](#roadmap).
+> Status: milestone 5 of 6 (React UI).
+
+![Human review in the UI](docs/ui-review.png) See the [roadmap](#roadmap).
 
 ## Architecture (target)
 
@@ -27,7 +29,7 @@ flowchart LR
 
 ```bash
 cp .env.example .env          # API keys are optional
-docker compose up --build     # API on http://localhost:8080
+docker compose up --build     # UI on http://localhost:3000, API on :8080
 curl localhost:8080/health/ready
 ```
 
@@ -124,6 +126,35 @@ stateDiagram-v2
 - **Live updates.** Every change is published on Redis pub/sub and streamed on
   `GET /events`, so any API replica can serve any browser.
 
+## The UI
+
+React 19 + TanStack Query, served by nginx (which also proxies `/api` and the event stream).
+Start tasks, watch each agent step live, read every tool call, and review escalations.
+
+### Optimistic updates
+
+Every action changes the screen **immediately**, then reconciles with the server:
+
+| Action | Shown at once | If the server says no |
+|---|---|---|
+| Start task | Task appears in the list as *Queued …* | `429` queue full: removed, with a message |
+| Approve / revise / reject | Review panel closes, status *Queued …* | `409` conflict: shows the server's current task |
+| Cancel | Status *Cancelled …* | Network error: restores exactly the previous state |
+
+The `…` marks data the server hasn't confirmed yet. How it works
+([`useTasks.ts`](frontend/src/hooks/useTasks.ts)):
+
+1. `onMutate` snapshots the cache and writes the expected result, marked `pending`.
+2. `onError` rolls back. On `409`, the API returns the current task in the error body,
+   so the UI shows the truth instead of the stale snapshot.
+3. `onSuccess` replaces the guess with the server's copy.
+4. Live events only overwrite the cache with a **newer `version`**, so a late event can't
+   undo a fresher state.
+
+These flows have unit tests (Vitest) and were checked in Chrome against the real stack
+(`scripts/ui-demo.mjs`): the new task showed in about 5 ms and the review panel closed in
+about 70 ms, before the server replied.
+
 ### Tools
 
 Each worker runs a short loop: call one tool, read the result, repeat, then answer. It has
@@ -178,7 +209,7 @@ make -C .. test lint
 - [x] **M2** LangGraph supervisor and workers, model fallback chain
 - [x] **M3** Tools and memory (PostgreSQL + ChromaDB)
 - [x] **M4** Celery queue, retries, human-in-the-loop escalation
-- [ ] **M5** React UI with optimistic updates and rollback
+- [x] **M5** React UI with optimistic updates and rollback
 - [ ] **M6** Load tests with measured thresholds
 
 ## License

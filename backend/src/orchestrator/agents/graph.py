@@ -45,7 +45,7 @@ class HumanDecision(TypedDict, total=False):
 class State(TypedDict, total=False):
     task: str
     memories: list[str]
-    plan: Plan
+    plan: dict[str, Any]  # Plan.model_dump(): plain JSON keeps checkpoints portable
     results: Annotated[list[WorkerResult], operator.add]
     human: HumanDecision
     answer: str
@@ -87,12 +87,13 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
         if state.get("memories"):
             past = "\n---\n".join(state["memories"])
             user = f"{prompts.RECALL_HEADER}\n{past}\n\n{user}"
-        return {"plan": await llm.structured(prompts.SUPERVISOR, user, Plan)}
+        plan = await llm.structured(prompts.SUPERVISOR, user, Plan)
+        return {"plan": plan.model_dump()}
 
     def fan_out(state: State) -> list[Send]:
         return [
             Send("worker", WorkerInput(task=state["task"], index=i, subtask=s))
-            for i, s in enumerate(state["plan"].subtasks)
+            for i, s in enumerate(Plan.model_validate(state["plan"]).subtasks)
         ]
 
     async def worker(inp: WorkerInput) -> State:

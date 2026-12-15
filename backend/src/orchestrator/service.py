@@ -126,7 +126,7 @@ class TaskService:
     async def _record_outcome(self, task_id: uuid.UUID, snapshot: Any) -> Task:
         values = snapshot.values
         results = sorted(values.get("results", []), key=lambda r: r["index"])
-        plan = values["plan"].model_dump() if values.get("plan") else None
+        plan = values.get("plan")
 
         if snapshot.interrupts:
             task = await self.repo.update(

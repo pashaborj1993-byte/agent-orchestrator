@@ -13,7 +13,7 @@ from orchestrator.llm.mock import MockLLM
 async def test_routes_to_matching_workers_and_uses_tools() -> None:
     graph = build_graph(make_deps())
     state = await graph.ainvoke({"task": "Research vector databases and write Python code"})
-    workers = [s.worker for s in state["plan"].subtasks]
+    workers = [s["worker"] for s in state["plan"]["subtasks"]]
     assert workers == ["coder", "researcher", "writer"]
     by_worker = {r["worker"]: r for r in state["results"]}
     # The coder really executed Python in a subprocess.

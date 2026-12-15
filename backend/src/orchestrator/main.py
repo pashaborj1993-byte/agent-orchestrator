@@ -2,7 +2,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any, Literal
 
@@ -210,6 +210,8 @@ def create_app() -> FastAPI:
                     next_event = asyncio.ensure_future(anext(events))
             finally:
                 next_event.cancel()
+                with suppress(BaseException):
+                    await next_event
                 await events.aclose()  # type: ignore[attr-defined]
 
         return StreamingResponse(

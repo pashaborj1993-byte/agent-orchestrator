@@ -25,7 +25,7 @@ class MockLLM:
         if schema is WorkerStep:
             return schema.model_validate(self._step(system, user).model_dump())
         if schema is FinalAnswer:
-            return schema.model_validate({"answer": f"Combined answer.\n\n{user[-500:]}"})
+            return schema.model_validate({"answer": self._answer(user)})
         raise NotImplementedError(f"MockLLM has no canned answer for {schema.__name__}")
 
     @staticmethod
@@ -34,12 +34,15 @@ class MockLLM:
         tools_line = next((ln for ln in system.splitlines() if ln.startswith("TOOLS:")), "")
         tools = [t.strip() for t in tools_line.removeprefix("TOOLS:").split(",") if t.strip()]
         tools = [t for t in tools if t != "(none)"]
-        part = transcript.split("Your part:\n", 1)[-1].split("\n\nCalled ", 1)[0]
+        part = transcript.split("Your part:\n", 1)[-1].split("\n\n", 1)[0]
         if tools and "Observation:" not in transcript:
             tool = tools[0]
             arg = {"run_python": "print(6 * 7)", "calculator": "6 * 7"}.get(tool, part[:100])
             return WorkerStep(thought=f"Use {tool}.", tool_call=ToolCall(tool=tool, input=arg))
-        unsure = "uncertain" in transcript.lower()
+        task_line = next(
+            (ln for ln in transcript.splitlines() if ln.startswith("Overall task:")), ""
+        )
+        unsure = "uncertain" in task_line.lower()  # lets demos and tests trigger escalation
         return WorkerStep(
             thought="Done.",
             content=f"Mock result for: {part[:200]}",
@@ -47,8 +50,21 @@ class MockLLM:
         )
 
     @staticmethod
+    def _answer(prompt: str) -> str:
+        task = prompt.split("\n", 1)[0].removeprefix("Task: ")
+        workers = re.findall(r"^## (\w+)$", prompt, re.M)
+        text = (
+            f"(Mock model) Answer to: {task}\n\n"
+            f"Combined the work of {len(workers)} agents: {', '.join(workers)}."
+        )
+        if "human reviewer" in prompt:
+            note = prompt.rsplit("disagree:\n", 1)[-1].strip()
+            text += f"\n\nApplied the reviewer's note: {note}"
+        return text
+
+    @staticmethod
     def _plan(task_prompt: str) -> Plan:
-        task = task_prompt.split("Task:", 1)[-1].strip()
+        task = task_prompt.rsplit("Task:", 1)[-1].strip()  # past tasks may precede it
         subtasks = [
             Subtask(worker=worker, instruction=f"{worker}: {task}")
             for worker, pattern in _ROUTES
