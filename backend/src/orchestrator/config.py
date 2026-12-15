@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,11 +15,23 @@ class Settings(BaseSettings):
     chroma_url: str = "http://localhost:8000"
     ollama_url: str = "http://localhost:11434"
 
-    openai_api_key: str | None = None
-    anthropic_api_key: str | None = None
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+
+    # LLM provider chain: "auto", "mock", or a comma list like "openai,anthropic,ollama".
+    llm_providers: str = "auto"
+    llm_timeout_s: float = 60.0
+    openai_model: str = "gpt-5-mini"
+    anthropic_model: str = "claude-sonnet-5-5"
+    ollama_model: str = "llama3.2:3b"
+    mock_latency_s: float = 0.0
 
     # Readiness checks must be fast so a slow dependency can't pile up probes.
     dependency_timeout_s: float = 2.0
+
+
+def has_secret(value: SecretStr | None) -> bool:
+    return value is not None and bool(value.get_secret_value().strip())
 
 
 @lru_cache

@@ -9,6 +9,8 @@ x-env: &app-env
   OLLAMA_URL: http://ollama:11434
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  # auto = OpenAI -> Anthropic -> Ollama (only those with keys). Use "mock" to run offline.
+  LLM_PROVIDERS: ${LLM_PROVIDERS:-auto}
 
 services:
   api:
