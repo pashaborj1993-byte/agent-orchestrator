@@ -1,9 +1,11 @@
-# One command: `docker compose up --build`
-# Add the local model server with: `docker compose --profile local-llm up --build`
+# For your own machine: `docker compose up --build`, then open http://localhost:3000
+# Add the local model server:      docker compose --profile local-llm up --build
+# Add Prometheus and Grafana:      docker compose --profile monitoring up --build
+# For a public server, see DEPLOY.md.
 name: agent-orchestrator
 
 x-env: &app-env
-  DATABASE_URL: postgresql+asyncpg://orchestrator:orchestrator@postgres:5432/orchestrator
+  DATABASE_URL: postgresql+asyncpg://orchestrator:${POSTGRES_PASSWORD:-orchestrator}@postgres:5432/orchestrator
   REDIS_URL: redis://redis:6379/0
   CHROMA_URL: http://chromadb:8000
   OLLAMA_URL: http://ollama:11434
@@ -11,18 +13,48 @@ x-env: &app-env
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   # auto = OpenAI -> Anthropic -> Ollama (only those with keys). Use "mock" to run offline.
   LLM_PROVIDERS: ${LLM_PROVIDERS:-auto}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.1-terra}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+  MODEL_PRICES: ${MODEL_PRICES:-}
+  LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-8000}
+  MOCK_LATENCY_S: ${MOCK_LATENCY_S:-0}
   EMBEDDINGS: ${EMBEDDINGS:-auto}
-  ENABLE_CODE_EXEC: ${ENABLE_CODE_EXEC:-true}
+  CODE_EXEC: ${CODE_EXEC:-sandbox}
   ENABLE_WEB_SEARCH: ${ENABLE_WEB_SEARCH:-true}
   MAX_QUEUE_DEPTH: ${MAX_QUEUE_DEPTH:-1000}
   ESCALATION_THRESHOLD: ${ESCALATION_THRESHOLD:-0.6}
+  # A run is stopped after this long. A task whose worker died is retried a minute later.
+  TASK_TIMEOUT_S: ${TASK_TIMEOUT_S:-300}
+  SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
+  SIGNUP_CODE: ${SIGNUP_CODE:-}
+  USER_MONTHLY_BUDGET_USD: ${USER_MONTHLY_BUDGET_USD:-5}
+  TOTAL_MONTHLY_BUDGET_USD: ${TOTAL_MONTHLY_BUDGET_USD:-50}
+  USER_MAX_ACTIVE_TASKS: ${USER_MAX_ACTIVE_TASKS:-3}
+  USER_MAX_STREAMS: ${USER_MAX_STREAMS:-20}
+  LOG_JSON: ${LOG_JSON:-true}
 
 services:
-  api:
+  # Upgrades the database, then exits. The API and workers wait for it.
+  migrate:
     build: ./backend
-    ports: ["8080:8080"]
+    command: ["python", "-m", "orchestrator.cli", "migrate"]
     environment: *app-env
     depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  api:
+    build: ./backend
+    # --proxy-headers: nginx passes on the visitor's address, which sign-in limits count by.
+    command: ["uvicorn", "orchestrator.main:app", "--host", "0.0.0.0", "--port", "8080",
+              "--workers", "${API_WORKERS:-2}", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment: *app-env
+    tmpfs: ["/metrics:uid=1000,gid=1000"]
+    depends_on: &app-deps
+      migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       chromadb: { condition: service_started }
@@ -30,7 +62,7 @@ services:
 
   ui:
     build: ./frontend
-    ports: ["3000:80"]
+    ports: ["127.0.0.1:3000:80"]
     depends_on: [api]
     restart: unless-stopped
 
@@ -40,12 +72,34 @@ services:
     command: ["celery", "-A", "orchestrator.worker", "worker", "-Q", "agents",
               "--concurrency", "${WORKER_CONCURRENCY:-4}", "--loglevel", "info"]
     environment: *app-env
-    depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      chromadb: { condition: service_started }
+    volumes: ["sandbox-socket:/run/sandbox:ro"]
+    tmpfs: ["/metrics:uid=1000,gid=1000"]
+    depends_on: *app-deps
     healthcheck:
       disable: true
+    restart: unless-stopped
+
+  # Runs the code that agents write. No network, no secrets, nothing to write to but a small
+  # temporary folder. See sandbox/server.py for what happens inside.
+  sandbox:
+    build: ./sandbox
+    init: true
+    # Set to runsc after installing gVisor on the host, for a second wall around the kernel.
+    runtime: ${SANDBOX_RUNTIME:-runc}
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=0755"]
+    volumes: ["sandbox-socket:/run/sandbox"]
+    environment:
+      SANDBOX_SLOTS: ${SANDBOX_SLOTS:-4}
+    cap_drop: [ALL]
+    # Used by the server to switch to a snippet's user and clean up after it. Snippets have none.
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
     restart: unless-stopped
 
   postgres:
@@ -54,7 +108,7 @@ services:
     command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_USER: orchestrator
-      POSTGRES_PASSWORD: orchestrator
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orchestrator}
       POSTGRES_DB: orchestrator
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
@@ -62,6 +116,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   redis:
     image: redis:8-alpine
@@ -72,18 +127,45 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   chromadb:
     image: chromadb/chroma:1.5.9
     volumes: [chromadata:/data]
+    restart: unless-stopped
 
   ollama:
     image: ollama/ollama:latest
     profiles: ["local-llm"]
     volumes: [ollamadata:/root/.ollama]
 
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: ["monitoring"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes: ["./monitoring/prometheus:/etc/prometheus:ro", "promdata:/prometheus"]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: ["monitoring"]
+    ports: ["127.0.0.1:3001:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/orchestrator.json
+    volumes:
+      - "./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro"
+      - "grafanadata:/var/lib/grafana"
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
   chromadata:
   ollamadata:
+  promdata:
+  grafanadata:
+  sandbox-socket:

@@ -4,7 +4,7 @@ import asyncio
 import re
 
 from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, ToolCall, WorkerName, WorkerStep
-from orchestrator.llm.base import T
+from orchestrator.llm.base import T, TokenUsage, report_usage
 
 _ROUTES: list[tuple[WorkerName, re.Pattern[str]]] = [
     ("coder", re.compile(r"\b(code|script|function|implement|sql|python|bug)\b", re.I)),
@@ -20,6 +20,7 @@ class MockLLM:
     async def structured(self, system: str, user: str, schema: type[T]) -> T:
         if self.latency_s:
             await asyncio.sleep(self.latency_s)
+        report_usage(TokenUsage("mock", (len(system) + len(user)) // 4, 200))
         if schema is Plan:
             return schema.model_validate(self._plan(user).model_dump())
         if schema is WorkerStep:

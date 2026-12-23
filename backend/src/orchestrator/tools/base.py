@@ -1,6 +1,8 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from orchestrator import metrics
+
 ToolFn = Callable[[str], Awaitable[str]]
 
 MAX_OBSERVATION_CHARS = 4000
@@ -16,7 +18,9 @@ class Tool:
         """Run the tool. Errors become observations so the agent can recover."""
         try:
             out = await self.fn(tool_input)
+            metrics.TOOL_CALLS.labels(self.name, "ok").inc()
         except Exception as exc:  # noqa: BLE001 - surface any tool failure to the agent
+            metrics.TOOL_CALLS.labels(self.name, "error").inc()
             out = f"ERROR: {type(exc).__name__}: {exc}"
         if len(out) > MAX_OBSERVATION_CHARS:
             out = out[:MAX_OBSERVATION_CHARS] + "\n...[truncated]"

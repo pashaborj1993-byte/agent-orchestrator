@@ -11,11 +11,22 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 from celery import Celery, Task
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import (
+    setup_logging as celery_setup_logging,
+)
+from celery.signals import (
+    worker_init,
+    worker_process_init,
+    worker_process_shutdown,
+)
+from prometheus_client import start_http_server
 
+from orchestrator import metrics
 from orchestrator.config import get_settings
 from orchestrator.llm.base import AllProvidersFailedError
+from orchestrator.logs import setup_logging
 from orchestrator.runtime import Runtime, build_runtime
+from orchestrator.usage import BudgetExceededError
 
 log = logging.getLogger(__name__)
 settings = get_settings()
@@ -26,15 +37,25 @@ celery_app.conf.update(
     task_acks_late=True,  # a worker crash mid-task -> message is redelivered
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,  # long tasks: don't hoard messages on one worker
-    task_soft_time_limit=settings.task_soft_timeout_s,
-    task_time_limit=settings.task_soft_timeout_s + 30,
-    broker_transport_options={"visibility_timeout": settings.task_soft_timeout_s + 120},
+    # The service stops a run after task_timeout_s itself; this kills a process that hangs.
+    task_time_limit=settings.task_timeout_s + 30,
+    broker_transport_options={"visibility_timeout": settings.task_timeout_s + 120},
     task_ignore_result=True,  # state lives in Postgres, not the result backend
 )
 
 _loop: asyncio.AbstractEventLoop | None = None
 _runtime: Runtime | None = None
 _stack: AsyncExitStack | None = None
+
+
+@celery_setup_logging.connect
+def _logging(**_: Any) -> None:
+    setup_logging(settings.log_json)
+
+
+@worker_init.connect
+def _metrics(**_: Any) -> None:
+    start_http_server(settings.worker_metrics_port, registry=metrics.registry())
 
 
 @worker_process_init.connect
@@ -68,3 +89,5 @@ def run_task(self: Task, task_id: str) -> None:
             _loop.run_until_complete(service.requeue_for_retry(tid))
             raise self.retry(exc=exc, countdown=10 * 2**self.request.retries) from exc
         log.error("task %s failed after %d retries", task_id, self.request.retries)
+    except (BudgetExceededError, TimeoutError) as exc:
+        log.warning("task %s stopped: %s", task_id, exc or "timed out")  # stored on the task

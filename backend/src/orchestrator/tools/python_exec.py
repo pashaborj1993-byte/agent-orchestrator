@@ -1,9 +1,8 @@
-"""Run a short Python snippet in a separate, resource-limited process.
+"""Run a short Python snippet in a separate process ON THIS MACHINE. Development only.
 
-Limits: CPU time, memory, output size, wall-clock timeout, isolated mode (-I), empty
-temp working directory and a minimal environment (no API keys). This reduces blast radius
-but is NOT a security sandbox: deploy the worker in a locked-down container (no network,
-read-only filesystem) when running untrusted code. Disable with ENABLE_CODE_EXEC=false.
+It has CPU, memory and time limits and gets no environment variables, but it can still read
+this machine's files and use its network. Real deployments use the sandbox container instead
+(CODE_EXEC=sandbox, see sandbox/server.py); this runs only with CODE_EXEC=unsafe-local.
 """
 
 import asyncio

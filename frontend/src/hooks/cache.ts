@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { Task } from "../api/client";
 
 export const keys = {
+  me: ["me"] as const,
   list: ["tasks"] as const,
   task: (id: string) => ["tasks", id] as const,
 };

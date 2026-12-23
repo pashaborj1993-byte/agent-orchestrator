@@ -16,7 +16,10 @@ TanStack Query · OpenAI / Anthropic / Ollama · Docker Compose
 - **Model fallback** with circuit breakers: OpenAI → Anthropic → local Ollama
 - **Queue with backpressure**: spikes get `429`, never timeouts; workers scale linearly
 - **Optimistic UI** with rollback and version checks; live updates over SSE
-- **Load-tested**: thresholds below are measured, and the tests found two real limits
+- **Accounts and private workspaces**: nobody sees another user's tasks, live updates or memory
+- **Monthly budgets** per user and in total, checked before every model call
+- **Sandboxed code**: what agents write runs in a container with no network and no secrets
+- **Load-tested**: thresholds below are measured, and the tests found real limits
 
 ## Architecture
 
@@ -30,6 +33,7 @@ flowchart LR
     G --> R[Researcher] & C[Coder] & Wr[Writer]
     G -->|low confidence| H[Human approval]
     G --> PG[(PostgreSQL<br/>task history)]
+    G -->|code| SB[Sandbox<br/>no network]
     G --> CH[(ChromaDB<br/>semantic memory)]
     G --> LLM{{OpenAI → Anthropic → Ollama}}
 ```
@@ -41,18 +45,23 @@ call. Method and raw results are in [`loadtest/`](loadtest/).
 
 | What | Result |
 |---|---|
-| **API, 50 users** | 467 req/s, p99 **18 ms**, 0 errors |
-| **API, 100 users** | 857 req/s, p99 94 ms (submit p99 120 ms), 0 errors |
-| **API, 200 users** | 969 req/s, p99 320 ms, 0 errors. This is the limit of one 4-core box. |
-| **Overload** (200 users, queue limit 200) | 14,481 submits: 304 accepted, the rest got a fast `429` (p99 170 ms). 0 errors, 0 timeouts |
+| **API, 50 users** | 249 req/s, median 48 ms, 0 errors |
+| **API, 100 users** | 285 req/s, median 160 ms, 0 errors |
+| **API, 200 users** | 314 req/s, median 340 ms, 0 errors. This is the limit of one 4-core box. |
+| **Overload** (200 users, queue limit 200) | 2,631 submits: 260 accepted, the rest got a `429` (p99 1.3 s). 0 errors, 0 timeouts |
 | **Worker scaling** | 4 → 8 → 16 → 32 worker processes: **1.9 → 3.7 → 7.2 → 13.9 tasks/s**, almost linear |
-| **Live viewers** | 1,000 open streams: every viewer saw a new task in p99 **259 ms**. 5,000 streams: p99 3.8 s, all delivered |
+| **Live viewers** | 1,000 open streams: every one got a new task in p99 **486 ms** |
+
+The API rows are from version 0.2. Version 0.1, which had no accounts or limits, handled 619
+req/s with 100 users on this same machine: checking the session and the budget on every
+request costs about half the throughput. The worker scaling row was measured with version 0.1.
+One check with 8 workers on 0.2 gave 3.4 tasks/s.
 
 ### Thresholds and what to do at each
 
 | Limit | Where it hits | What happens | Fix |
 |---|---|---|---|
-| API CPU | ~950 req/s per 4 cores | Latency rises, nothing fails | Add API replicas behind a load balancer (stateless) |
+| API CPU | ~300 req/s per 4 cores | Latency rises, nothing fails | Add API replicas behind a load balancer (stateless) |
 | Queue backlog | `MAX_QUEUE_DEPTH` (default 1,000) | New tasks get `429` + `Retry-After` | Add workers, or raise the limit |
 | Worker throughput | concurrency ÷ task time (≈ 2 s here, 10 to 60 s with real models) | Tasks wait longer in the queue | `docker compose up --scale worker=N` |
 | Postgres connections | `max_connections` (200) | API returns `503` + `Retry-After`, not `500` | Budget: API processes × 22 + worker processes × 3. Beyond ~60 worker processes, add PgBouncer |
@@ -80,19 +89,24 @@ docker compose up --build     # UI on http://localhost:3000, API on :8080
 curl localhost:8080/health/ready
 ```
 
+Create an account in the UI, and start a task. To put it on a public server, see
+[DEPLOY.md](DEPLOY.md).
+
 No API keys? Run a local model instead:
 `docker compose --profile local-llm up --build`.
 
 | Endpoint | Purpose |
 |---|---|
+| `POST /auth/signup`, `/auth/signin`, `/auth/signout` | Accounts. Signing in sets a cookie that every call below needs |
+| `GET /me` | Who is signed in, and this month's cost by model |
 | `GET /health/live` | Process is up (never touches dependencies) |
 | `GET /health/ready` | Postgres, Redis and ChromaDB all answer; `503` otherwise |
-| `POST /tasks` | Queue a task; returns `202` at once, or `429` + `Retry-After` if the queue is full |
+| `POST /tasks` | Queue a task; returns `202` at once, `429` + `Retry-After` if the queue is full or you have too many running, or `402` if your budget is used up |
 | `POST /tasks/{id}/review` | Approve, revise (with feedback) or reject a task waiting for a human |
 | `POST /tasks/{id}/cancel` | Cancel a queued or waiting task |
-| `GET /events` | Server-sent events for every task change (live UI) |
+| `GET /events` | Server-sent events for every change to your tasks (live UI) |
 | `GET /queue` | Current queue depth |
-| `POST /tasks/run` | Run a task inside the request, skipping the queue (demos) |
+| `POST /tasks/run` | Run a task inside the request, skipping the queue. Off unless `ENABLE_INLINE_RUN=true` |
 | `GET /tasks/{id}` | One task with its plan, each worker's tool calls and the answer |
 | `GET /tasks?limit=&before=` | Newest first, keyset pagination |
 | `GET /docs` | OpenAPI docs |
@@ -100,13 +114,13 @@ No API keys? Run a local model instead:
 Try it with no keys and no model download (offline mock model):
 
 ```bash
-LLM_PROVIDERS=mock docker compose up --build
-curl -s localhost:8080/tasks/run -H 'content-type: application/json' \
-  -d '{"task": "Research Redis vs Postgres queues and write Python code for one"}'
+LLM_PROVIDERS=mock docker compose up --build -d
+curl -c jar -s localhost:8080/auth/signup -H 'content-type: application/json' \
+  -d '{"email": "me@example.com", "password": "at least ten"}'
 
-# Or queue it like production traffic, and watch it live:
-curl -N localhost:8080/events &
-curl -s localhost:8080/tasks -H 'content-type: application/json' -d '{"task": "Write a haiku"}'
+curl -b jar -N localhost:8080/events &          # watch it live
+curl -b jar -s localhost:8080/tasks -H 'content-type: application/json' \
+  -d '{"task": "Research Redis vs Postgres queues and write Python code for one"}'
 ```
 
 ## How the agents work
@@ -152,10 +166,8 @@ a budget of 4 tool calls, and tool errors come back as text so the agent can rec
 | writer | `memory_search` |
 
 - `calculator` walks the Python AST and allows only numbers and math operators: no `eval`.
-- `run_python` runs code in a separate process with CPU, memory, file size and process
-  limits, a 5 s timeout, an empty temp directory and **no environment variables** (so no API
-  keys). That limits damage but is not a full sandbox: run workers in a locked-down
-  container, or set `ENABLE_CODE_EXEC=false`.
+- `run_python` sends the code to the **sandbox**, a separate container. See
+  [Running untrusted code](#running-untrusted-code).
 
 ### Memory
 
@@ -166,7 +178,7 @@ a budget of 4 tool calls, and tool errors come back as text so the agent can rec
 
 Embeddings use OpenAI when a key is set. Otherwise they use an offline hashing embedder, so
 the demo needs no downloads (set `EMBEDDINGS=ollama` for a local semantic model). Memory is
-best effort: if ChromaDB is down, tasks still run, just without recall.
+private: a search only ever returns the same user's tasks. It is also best effort: if ChromaDB is down, tasks still run, just without recall.
 
 Every task row has a `version` that goes up on each write. Updates can require the version
 the client last saw, so two writers can't silently overwrite each other. The UI's optimistic
@@ -179,6 +191,55 @@ model. A provider that errors or times out is skipped for that call. After 3 fai
 row its **circuit breaker** opens and it is skipped for 30 s, so a provider outage doesn't add
 a timeout to every request. If every provider fails, the API answers `503` with each
 provider's error.
+
+Both cloud providers are asked for schema-checked JSON rather than a forced tool call, which
+current Claude models reject. [`test_providers.py`](backend/tests/test_providers.py) checks the
+exact requests against a local fake server.
+
+## Accounts, budgets and private data
+
+- **Everything belongs to a user.** Someone else's task looks like one that doesn't exist
+  (`404`). The same holds for live events and for what agents recall from memory.
+- **Sessions** are random tokens in an `HttpOnly`, `SameSite=Strict` cookie. The database keeps
+  only a hash, and signing out deletes it. Passwords are stored with scrypt. Repeated attempts
+  get `429`, counted per address and per account.
+- **Budgets.** Before every model call, the worker checks the user's monthly budget and the one
+  for everybody. Afterwards it records the tokens and cost, also for calls that failed. When a
+  budget runs out in the middle of a task, the task fails and says so.
+- **What a budget doesn't cover.** Calls already under way are finished, so spending can pass
+  the limit a little: each call is capped by `LLM_MAX_OUTPUT_TOKENS`. A call that times out may
+  be charged by the provider without us learning the amount. OpenAI embeddings (about $0.02
+  per million tokens) aren't counted. So also set a spending limit with the provider.
+- **Prices** are in [`config.py`](backend/src/orchestrator/config.py). A paid model without a
+  known price is refused at startup.
+
+Operators manage accounts on the command line:
+
+```bash
+docker compose run --rm migrate python -m orchestrator.cli usage
+docker compose run --rm migrate python -m orchestrator.cli set-budget ada@example.com 20
+docker compose run --rm migrate python -m orchestrator.cli reset-password ada@example.com
+docker compose run --rm migrate python -m orchestrator.cli --help     # the rest
+```
+
+## Running untrusted code
+
+A model writes the code, and a web page or a user can influence the model, so the code is
+treated as hostile. The [sandbox](sandbox/server.py) container has:
+
+- no network interface at all; workers reach it through a Unix socket on a shared volume
+- no API keys or passwords, and a read-only filesystem
+- limits on memory, CPU, processes, output and time (5 s)
+- a separate Linux user and an empty folder for each snippet. When it ends, all its processes
+  are killed and the folder is deleted.
+
+If the sandbox is down, the agent gets an error. The code never runs on the worker instead.
+`make attack` runs [28 checks](sandbox/test_attacks.py) against the running container, such as
+opening a connection, becoming root, a fork bomb, and reading another snippet's files.
+
+**The remaining risk** is a bug in the Linux kernel, which containers share with the host. For a
+service open to strangers, install [gVisor](https://gvisor.dev) and set `SANDBOX_RUNTIME=runsc`,
+or set `CODE_EXEC=off`.
 
 ## Queue and task lifecycle
 
@@ -206,7 +267,10 @@ stateDiagram-v2
   `queued` to `running`, so a duplicate delivery is a no-op.
 - **Retries.** If every model provider is down, the task goes back to `queued` and retries
   after 10 s, 20 s and 40 s. Other errors fail the task at once with the error stored.
-- **Time limits.** 300 s soft limit per run, hard kill 30 s later.
+  A retry continues from the last finished step, so nothing is paid for twice.
+- **Lost tasks.** If a worker is killed, its task is put back on the queue about a minute after
+  the time limit, up to three runs. The same check catches messages that Redis lost.
+- **Time limits.** 300 s per run (`TASK_TIMEOUT_S`), hard kill 30 s later.
 - **Optimistic concurrency.** Review and cancel must send the `version` the client saw. If
   someone else changed the task first, the API answers `409` with the current task, so the
   client can roll back. Two reviewers clicking at once: exactly one wins.
@@ -242,12 +306,33 @@ These flows have unit tests (Vitest) and were checked in Chrome against the real
 (`scripts/ui-demo.mjs`): the new task showed in about 5 ms and the review panel closed in
 about 70 ms, before the server replied.
 
+## Monitoring
+
+`docker compose --profile monitoring up` adds Prometheus and a Grafana dashboard on
+http://localhost:3001 (user `admin`): cost, queue, task and model times, errors by provider.
+[Alert rules](monitoring/prometheus/alerts.yml) cover a dead API or no workers, a filling queue,
+failing providers, crashing workers and a budget that is 80% used. Metrics contain no user data
+and aren't reachable from the internet. Logs are JSON, with the task id on each line.
+
+## Database upgrades
+
+The `migrate` service runs before the API and workers start and applies the
+[Alembic migrations](backend/src/orchestrator/migrations/versions) in one transaction. A
+database from version 0.1 is recognised and upgraded with its data. Its tasks have no owner, so
+nobody sees them until you run `python -m orchestrator.cli adopt-tasks <email>`.
+
+`make backup` saves the database, and `make restore FILE=...` puts it back.
+
 ## Development
 
 ```bash
 cd backend
 uv sync
 make -C .. test lint
+TEST_DATABASE_URL=postgresql+asyncpg://... uv run pytest    # also runs the migration tests
+
+LLM_PROVIDERS=mock docker compose up --build -d --wait
+make e2e attack                                             # against the running stack
 ```
 
 ## Milestones
@@ -258,6 +343,8 @@ make -C .. test lint
 - [x] **M4** Celery queue, retries, human-in-the-loop escalation
 - [x] **M5** React UI with optimistic updates and rollback
 - [x] **M6** Load tests with measured thresholds
+- [x] **M7** Accounts, budgets, sandbox, monitoring, migrations, deployment
+- [ ] **M8** Published test with real models ([`real_model_test.py`](scripts/real_model_test.py) is ready to run)
 
 ## License
 

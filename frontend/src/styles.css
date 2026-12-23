@@ -16,19 +16,42 @@ button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid v
 button:disabled { opacity: .5; cursor: not-allowed; }
 button.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 button.link { background: none; border: none; color: var(--muted); text-decoration: underline; padding: 0; }
-textarea { width: 100%; font: inherit; padding: 8px; border-radius: 6px; border: 1px solid var(--border);
+textarea, input { width: 100%; font: inherit; padding: 8px; border-radius: 6px; border: 1px solid var(--border);
   background: var(--panel); color: var(--text); resize: vertical; }
 .muted { color: var(--muted); } .small { font-size: 12px; }
 .error { color: var(--danger); }
 
 .top { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .top h1 { font-size: 18px; margin: 0; margin-right: auto; }
+.account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.usage { position: relative; font-size: 13px; }
+.usage summary { cursor: pointer; display: flex; gap: 8px; align-items: center; list-style: none; }
+.usage summary::-webkit-details-marker { display: none; }
+.usage meter { width: 80px; height: 12px; }
+.usage-panel { position: absolute; right: 0; top: 28px; z-index: 5; min-width: 320px; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.15); }
+.usage-panel p { margin: 0 0 8px; }
+.usage-panel table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.usage-panel th, .usage-panel td { text-align: right; padding: 4px 0 4px 12px; font-weight: normal; }
+.usage-panel th:first-child, .usage-panel td:first-child { text-align: left; padding-left: 0; }
+.usage-panel th { color: var(--muted); }
+
+.splash { padding: 24px; }
+.sign-in { max-width: 360px; margin: 12vh auto 0; padding: 24px; display: grid; gap: 14px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.sign-in h1 { font-size: 20px; margin: 0; }
+.sign-in p { margin: 0; }
+.sign-in label { display: grid; gap: 4px; font-size: 14px; }
 .live.on { color: var(--ok); } .live.off { color: var(--muted); } .live { font-size: 13px; }
 
 .layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: calc(100vh - 53px); }
 .sidebar { border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; background: var(--panel); }
 .content { padding: 24px; overflow-y: auto; }
-@media (max-width: 760px) { .layout { grid-template-columns: 1fr; height: auto; } }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; height: auto; }
+  .top { flex-wrap: wrap; }
+  .account { display: none; }
+}
 
 .task-form { display: grid; gap: 8px; margin-bottom: 16px; }
 .task-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }

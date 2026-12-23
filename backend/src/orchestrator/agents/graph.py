@@ -17,6 +17,7 @@ from orchestrator.agents import prompts
 from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, WorkerStep
 from orchestrator.llm.base import LLM
 from orchestrator.memory.store import MemoryStore
+from orchestrator.runctx import current_run
 from orchestrator.tools.base import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
         if deps.memory is None:
             return {"memories": []}
         try:
-            hits = await deps.memory.search(state["task"], k=deps.recall_k)
+            hits = await deps.memory.search(current_run().user_id, state["task"], k=deps.recall_k)
         except Exception:  # memory is an optimisation; never fail a task over it
             log.exception("memory recall failed")
             return {"memories": []}

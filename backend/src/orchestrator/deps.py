@@ -7,9 +7,11 @@ import httpx
 from orchestrator.config import Settings, has_secret
 from orchestrator.memory.embeddings import Embedder, HashEmbedder, LangChainEmbedder
 from orchestrator.memory.store import MemoryStore
+from orchestrator.runctx import current_run
 from orchestrator.tools.base import Tool, ToolRegistry
 from orchestrator.tools.calculator import calculator
 from orchestrator.tools.python_exec import run_python
+from orchestrator.tools.sandbox import SandboxClient
 from orchestrator.tools.web_search import WebSearch
 
 
@@ -50,9 +52,14 @@ def build_tools(s: Settings, http: httpx.AsyncClient, memory: MemoryStore | None
     tools = [
         Tool("calculator", "Evaluate arithmetic, e.g. 'sqrt(2) * 10 ** 3'.", calculator),
     ]
-    if s.enable_code_exec:
+    if s.code_exec != "off":
+        run = SandboxClient(s.sandbox_socket) if s.code_exec == "sandbox" else run_python
         tools.append(
-            Tool("run_python", "Run a short Python 3 script and return stdout.", run_python)
+            Tool(
+                "run_python",
+                "Run a short Python 3 script (standard library, no network) and return stdout.",
+                run,
+            )
         )
     if s.enable_web_search:
         tools.append(
@@ -62,8 +69,10 @@ def build_tools(s: Settings, http: httpx.AsyncClient, memory: MemoryStore | None
         store = memory
 
         async def memory_search(query: str) -> str:
-            hits = await store.search(query, k=3)
+            hits = await store.search(current_run().user_id, query, k=3)
             return "\n---\n".join(f"(score {h.score:.2f}) {h.text}" for h in hits) or "Nothing."
 
-        tools.append(Tool("memory_search", "Search past tasks and answers.", memory_search))
+        tools.append(
+            Tool("memory_search", "Search this user's past tasks and answers.", memory_search)
+        )
     return ToolRegistry(tools)

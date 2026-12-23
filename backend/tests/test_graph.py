@@ -1,5 +1,7 @@
 import asyncio
+import uuid
 
+import pytest
 from conftest import make_deps, make_graph
 from fastapi.testclient import TestClient
 
@@ -8,8 +10,10 @@ from orchestrator.agents.schemas import Plan, Subtask
 from orchestrator.llm.base import T
 from orchestrator.llm.fallback import FallbackLLM
 from orchestrator.llm.mock import MockLLM
+from orchestrator.runctx import Run
 
 
+@pytest.mark.usefixtures("in_task")
 async def test_routes_to_matching_workers_and_uses_tools() -> None:
     graph = build_graph(make_deps())
     state = await graph.ainvoke({"task": "Research vector databases and write Python code"})
@@ -23,6 +27,7 @@ async def test_routes_to_matching_workers_and_uses_tools() -> None:
     assert state["answer"]
 
 
+@pytest.mark.usefixtures("in_task")
 async def test_workers_run_in_parallel() -> None:
     # Each LLM call takes 0.2s. Path: recall, plan, (tool step + final step) x workers, synth.
     # Sequential workers would add >= 0.8s; parallel keeps it near 0.2 * 4.
@@ -45,6 +50,7 @@ class ToolSpammer(MockLLM):
         return await super().structured(system, user, schema)
 
 
+@pytest.mark.usefixtures("in_task")
 async def test_tool_budget_is_enforced() -> None:
     deps = make_deps(ToolSpammer())
     deps.max_tool_steps = 3
@@ -52,7 +58,7 @@ async def test_tool_budget_is_enforced() -> None:
     assert all(len(r["tool_calls"]) == 3 for r in state["results"])
 
 
-async def test_recall_feeds_past_work_into_plan() -> None:
+async def test_recall_feeds_past_work_into_plan(in_task: Run) -> None:
     seen: list[str] = []
 
     class Spy(MockLLM):
@@ -63,9 +69,12 @@ async def test_recall_feeds_past_work_into_plan() -> None:
 
     deps = make_deps(Spy())
     assert deps.memory is not None
-    await deps.memory.add("1", "Task: compare postgres and redis queues\nAnswer: use redis", {})
+    past = "Task: compare postgres and redis queues\nAnswer: use "
+    await deps.memory.add(in_task.user_id, "1", past + "redis")
+    await deps.memory.add(uuid.uuid4(), "2", past + "somebody else's secret")
     await build_graph(deps).ainvoke({"task": "compare redis and postgres for queues"})
     assert "use redis" in seen[0]
+    assert "secret" not in seen[0]
 
 
 class OutOfOrder(MockLLM):

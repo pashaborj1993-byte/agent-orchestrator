@@ -2,3 +2,4 @@
 all 1000 clients got the event: p50=138 ms p99=259 ms max=259 ms
 5000 streams open in 11.1s
 all 5000 clients got the event: p50=920 ms p99=3767 ms max=3771 ms
+0.2.0: all 1000 clients got the event: p50=355 ms p99=486 ms max=487 ms

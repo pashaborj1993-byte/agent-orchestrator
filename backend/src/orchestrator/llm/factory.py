@@ -19,6 +19,12 @@ def build_llm(settings: Settings) -> FallbackLLM:
             *(["anthropic"] if has_secret(settings.anthropic_api_key) else []),
             "ollama",
         ]
+    for name, model in (("openai", settings.openai_model), ("anthropic", settings.anthropic_model)):
+        if name in names and model not in settings.model_prices:
+            raise ValueError(
+                f"no price known for {model!r}, so its cost can't be limited: "
+                "add it to MODEL_PRICES"
+            )
     providers: list[LLM] = [_provider(n, settings) for n in names]
     return FallbackLLM(providers, timeout_s=settings.llm_timeout_s)
 
@@ -31,7 +37,14 @@ def _provider(name: str, s: Settings) -> LLM:
         from langchain_openai import ChatOpenAI
 
         return LangChainLLM(
-            "openai", ChatOpenAI(model=s.openai_model, api_key=s.openai_api_key, max_retries=1)
+            "openai",
+            ChatOpenAI(
+                model=s.openai_model,
+                api_key=s.openai_api_key,
+                max_retries=1,
+                max_tokens=s.llm_max_output_tokens,  # type: ignore[call-arg]
+            ),
+            s.openai_model,
         )
     if name == "anthropic":
         from langchain_anthropic import ChatAnthropic
@@ -42,12 +55,17 @@ def _provider(name: str, s: Settings) -> LLM:
                 model_name=s.anthropic_model,
                 api_key=s.anthropic_api_key or SecretStr(""),
                 max_retries=1,
+                max_tokens=s.llm_max_output_tokens,
             ),
+            s.anthropic_model,
         )
     if name == "ollama":
         from langchain_ollama import ChatOllama
 
-        return LangChainLLM("ollama", ChatOllama(model=s.ollama_model, base_url=s.ollama_url))
+        ollama = ChatOllama(
+            model=s.ollama_model, base_url=s.ollama_url, num_predict=s.llm_max_output_tokens
+        )
+        return LangChainLLM("ollama", ollama, f"ollama/{s.ollama_model}")
     if name == "mock":
         return MockLLM(latency_s=s.mock_latency_s)
     raise ValueError(f"unknown LLM provider: {name!r}")

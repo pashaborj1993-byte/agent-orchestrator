@@ -71,27 +71,24 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Start stack (offline mock model)
-        run: LLM_PROVIDERS=mock docker compose up --build -d --wait --wait-timeout 180
+        run: LLM_PROVIDERS=mock docker compose up --build -d --wait --wait-timeout 180 api worker ui sandbox
       - name: Readiness check
+        run: curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://localhost:3000/api/health/ready
+      - name: End to end, through the web server
+        run: python3 scripts/e2e.py
+      - name: Try to break out of the sandbox
+        run: make attack
+      - name: Back up and restore
+        run: make backup && make restore FILE="$(ls backups/*.dump)"
+      - name: Check the public setup and the monitoring files
         run: |
-          for i in $(seq 1 30); do
-            curl -fsS http://localhost:8080/health/ready && exit 0
-            sleep 2
-          done
-          docker compose logs
-          exit 1
-      - name: End-to-end task through the queue
-        run: |
-          id=$(curl -fsS localhost:8080/tasks -H 'content-type: application/json' \
-            -d '{"task": "Write Python code to sum a list"}' | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
-          for i in $(seq 1 30); do
-            s=$(curl -fsS localhost:8080/tasks/$id | python3 -c "import json,sys; print(json.load(sys.stdin)['status'])")
-            echo "status: $s"
-            [ "$s" = completed ] && exit 0
-            sleep 2
-          done
-          docker compose logs worker
-          exit 1
+          DOMAIN=x POSTGRES_PASSWORD=x SIGNUP_CODE=x GRAFANA_PASSWORD=x docker compose \
+            -f docker-compose.yml -f docker-compose.prod.yml --profile monitoring config -q
+          docker compose run --rm --no-deps --entrypoint promtool prometheus \
+            check config /etc/prometheus/prometheus.yml
+      - name: Logs
+        if: failure()
+        run: docker compose logs --tail 200
       - name: Tear down
         if: always()
         run: docker compose down -v

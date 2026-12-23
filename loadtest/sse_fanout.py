@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import time
+import uuid
 
 import httpx
 
@@ -32,6 +33,8 @@ async def main() -> None:
 
     limits = httpx.Limits(max_connections=args.n + 10)
     async with httpx.AsyncClient(base_url=args.url, timeout=None, limits=limits) as client:
+        signup = {"email": f"load-{uuid.uuid4().hex}@example.com", "password": "load test 123"}
+        (await client.post("/auth/signup", json=signup)).raise_for_status()
         ready: asyncio.Queue[None] = asyncio.Queue()
         listeners = [asyncio.create_task(listen(client, ready)) for _ in range(args.n)]
 
