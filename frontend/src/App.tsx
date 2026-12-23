@@ -22,6 +22,8 @@ function Workspace({ me }: { me: Me }) {
   const [selected, setSelected] = useState<string | null>(null);
   const { data: tasks = [], isError } = useTaskList();
   const { connected, progress } = useLiveEvents();
+  // A refused task leaves the list again, so there is nothing to show for it.
+  const refused = selected?.startsWith("temp-") && !tasks.some((t) => t.id === selected);
   const waiting = tasks.filter((t) => t.status === "awaiting_human").length;
 
   return (
@@ -45,7 +47,7 @@ function Workspace({ me }: { me: Me }) {
           <TaskList tasks={tasks} selected={selected} progress={progress} onSelect={setSelected} />
         </aside>
         <section className="content">
-          {selected ? (
+          {selected && !refused ? (
             <TaskDetail id={selected} step={progress[selected]} />
           ) : (
             <p className="muted">Select a task to see its plan, tool calls and answer.</p>

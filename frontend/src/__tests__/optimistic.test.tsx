@@ -266,5 +266,8 @@ describe("signing in", () => {
     await userEvent.type(await screen.findByLabelText("New task"), "Write a haiku");
     await userEvent.click(screen.getByRole("button", { name: "Start task" }));
     expect(await screen.findByText(/used up your budget/)).toBeInTheDocument();
+    expect(screen.getByLabelText("New task")).toHaveValue("Write a haiku");
+    expect(screen.getByText(/Select a task/)).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   });
 });

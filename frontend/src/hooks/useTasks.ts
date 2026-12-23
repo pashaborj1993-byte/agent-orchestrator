@@ -65,6 +65,7 @@ export function useSubmitTask(onCreated?: (id: string) => void) {
     },
     onError: (err, _text, ctx) => {
       if (ctx) removeTask(qc, ctx.tempId);
+      if (err instanceof ApiError && err.status === 402) void qc.invalidateQueries({ queryKey: keys.me });
       toast(describe(err), "error");
     },
     onSuccess: (task, _text, ctx) => {

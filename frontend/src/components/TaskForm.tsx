@@ -9,7 +9,7 @@ export function TaskForm({ onCreated }: { onCreated: (id: string) => void }) {
     e.preventDefault();
     const value = text.trim();
     if (value.length < 3) return;
-    submit.mutate(value);
+    submit.mutate(value, { onError: () => setText((now) => now || value) });
     setText(""); // optimistic: clear at once, the task is already in the list
   }
 
