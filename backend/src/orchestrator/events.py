@@ -3,6 +3,8 @@
 Each API process holds ONE Redis subscription and fans events out to its own browser
 connections in memory. (A Redis subscription per browser would hit Redis' connection
 limit at a few hundred viewers; this way 1,000 viewers cost one Redis connection.)
+
+Every event names the task's owner, and only that user's connections receive it.
 """
 
 import asyncio
@@ -22,7 +24,10 @@ QUEUE_SIZE = 256  # per viewer; a viewer that falls this far behind gets disconn
 
 class EventBus(Protocol):
     async def publish(self, event: dict[str, Any]) -> None: ...
-    def subscribe(self) -> AsyncIterator[dict[str, Any]]: ...
+    def subscribe(self, user_id: str) -> AsyncIterator[dict[str, Any]]: ...
+
+
+Subscriber = asyncio.Queue[dict[str, Any] | None]
 
 
 class SlowConsumerError(Exception):
@@ -33,32 +38,34 @@ class _Fanout:
     """In-process broadcast to many subscribers with bounded per-subscriber queues."""
 
     def __init__(self) -> None:
-        self._subs: set[asyncio.Queue[dict[str, Any] | None]] = set()
-
-    @property
-    def subscribers(self) -> int:
-        return len(self._subs)
+        self._subs: dict[str, set[Subscriber]] = {}
 
     def deliver(self, event: dict[str, Any]) -> None:
-        for q in list(self._subs):
+        for q in list(self._subs.get(event["user_id"], ())):
             try:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 # Never let one slow browser hold up the rest: drop it; EventSource reconnects.
-                self._subs.discard(q)
+                self._remove(event["user_id"], q)
                 with contextlib.suppress(asyncio.QueueFull):
                     q.get_nowait()
                     q.put_nowait(None)
 
-    async def stream(self) -> AsyncIterator[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
-        self._subs.add(q)
+    def _remove(self, user_id: str, q: Subscriber) -> None:
+        subs = self._subs.get(user_id, set())
+        subs.discard(q)
+        if not subs:
+            self._subs.pop(user_id, None)
+
+    async def stream(self, user_id: str) -> AsyncIterator[dict[str, Any]]:
+        q: Subscriber = asyncio.Queue(maxsize=QUEUE_SIZE)
+        self._subs.setdefault(user_id, set()).add(q)
         try:
             while (event := await q.get()) is not None:
                 yield event
             raise SlowConsumerError
         finally:
-            self._subs.discard(q)
+            self._remove(user_id, q)
 
 
 class RedisEventBus:
@@ -70,10 +77,10 @@ class RedisEventBus:
     async def publish(self, event: dict[str, Any]) -> None:
         await self._redis.publish(CHANNEL, json.dumps(event, default=str))
 
-    async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
+    async def subscribe(self, user_id: str) -> AsyncIterator[dict[str, Any]]:
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen())
-        async for event in self._fanout.stream():
+        async for event in self._fanout.stream(user_id):
             yield event
 
     async def _listen(self) -> None:
@@ -109,6 +116,6 @@ class InMemoryEventBus:
         self.history.append(event)
         self._fanout.deliver(event)
 
-    async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
-        async for event in self._fanout.stream():
+    async def subscribe(self, user_id: str) -> AsyncIterator[dict[str, Any]]:
+        async for event in self._fanout.stream(user_id):
             yield event

@@ -19,11 +19,14 @@ or your bill.
 ## Reproduce
 
 ```bash
-LLM_PROVIDERS=mock MOCK_LATENCY_S=0.5 docker compose up --build -d
+# The limits per user are raised, because the load comes from a few accounts.
+export LLM_PROVIDERS=mock MOCK_LATENCY_S=0.5 USER_MAX_ACTIVE_TASKS=100000 USER_MAX_STREAMS=100000
+MAX_QUEUE_DEPTH=100000 docker compose up --build -d
 
-# API: 100 users for 60 s
-uv run --with locust locust -f loadtest/locustfile.py --headless \
-    -H http://localhost:8080 -u 100 -r 50 -t 60s --csv loadtest/results/intake-100u
+# API: 100 users for 25 s. Creates 10 accounts, the most one address may create in an hour;
+# to run it again sooner: docker compose exec redis redis-cli flushall
+uv run --with locust --with requests locust -f loadtest/locustfile.py --headless \
+    -H http://localhost:8080 -u 100 -r 50 -t 25s --csv loadtest/results/intake-100u
 
 # Workers: 200 tasks with 16 worker processes
 WORKER_CONCURRENCY=16 docker compose up -d worker

@@ -3,8 +3,8 @@
 import asyncio
 import re
 
-from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, ToolCall, WorkerName, WorkerStep
-from orchestrator.llm.base import T
+from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, WorkerName, WorkerStep
+from orchestrator.llm.base import T, TokenUsage, report_usage
 
 _ROUTES: list[tuple[WorkerName, re.Pattern[str]]] = [
     ("coder", re.compile(r"\b(code|script|function|implement|sql|python|bug)\b", re.I)),
@@ -20,6 +20,7 @@ class MockLLM:
     async def structured(self, system: str, user: str, schema: type[T]) -> T:
         if self.latency_s:
             await asyncio.sleep(self.latency_s)
+        report_usage(TokenUsage("mock", (len(system) + len(user)) // 4, 200))
         if schema is Plan:
             return schema.model_validate(self._plan(user).model_dump())
         if schema is WorkerStep:
@@ -38,13 +39,23 @@ class MockLLM:
         if tools and "Observation:" not in transcript:
             tool = tools[0]
             arg = {"run_python": "print(6 * 7)", "calculator": "6 * 7"}.get(tool, part[:100])
-            return WorkerStep(thought=f"Use {tool}.", tool_call=ToolCall(tool=tool, input=arg))
+            return WorkerStep(
+                thought=f"Use {tool}.",
+                action="use_tool",
+                tool=tool,
+                tool_input=arg,
+                content="",
+                confidence=0.5,
+            )
         task_line = next(
             (ln for ln in transcript.splitlines() if ln.startswith("Overall task:")), ""
         )
         unsure = "uncertain" in task_line.lower()  # lets demos and tests trigger escalation
         return WorkerStep(
             thought="Done.",
+            action="finish",
+            tool="",
+            tool_input="",
             content=f"Mock result for: {part[:200]}",
             confidence=0.3 if unsure else 0.9,
         )

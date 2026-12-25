@@ -39,6 +39,7 @@ export interface Task {
   escalation: Escalation | null;
   attempts: number;
   version: number;
+  cost_usd: number;
   created_at: string;
   updated_at: string;
   /** Client-only: set while the server has not confirmed this state yet. */
@@ -55,6 +56,21 @@ export interface TaskEvent {
   node?: string;
 }
 
+export interface Me {
+  email: string;
+  spent_usd: number;
+  budget_usd: number;
+  resets_at: string;
+  max_active_tasks: number;
+  models: {
+    model: string;
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+  }[];
+}
+
 export const API_URL: string = import.meta.env.VITE_API_URL ?? "/api";
 
 export class ApiError extends Error {
@@ -66,17 +82,32 @@ export class ApiError extends Error {
   }
 }
 
+let onSignedOut = () => {};
+/** Called whenever the server says the session is over, whichever request noticed it. */
+export function setOnSignedOut(fn: () => void) {
+  onSignedOut = fn;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${API_URL}${path}`, {
     ...init,
     headers: { "content-type": "application/json", ...init?.headers },
   });
   const body = await resp.json().catch(() => ({}));
+  if (resp.status === 401) onSignedOut();
   if (!resp.ok) throw new ApiError(resp.status, body);
   return body as T;
 }
 
+const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+
 export const api = {
+  me: () => request<Me>("/me"),
+  signIn: (email: string, password: string) =>
+    request<unknown>("/auth/signin", post({ email, password })),
+  signUp: (email: string, password: string, code: string) =>
+    request<unknown>("/auth/signup", post({ email, password, code })),
+  signOut: () => request<unknown>("/auth/signout", { method: "POST" }),
   list: () => request<Task[]>("/tasks?limit=50"),
   get: (id: string) => request<Task>(`/tasks/${id}`),
   submit: (task: string) =>

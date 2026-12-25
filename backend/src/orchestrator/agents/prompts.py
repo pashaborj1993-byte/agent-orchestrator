@@ -1,9 +1,11 @@
 SUPERVISOR = """You are the supervisor of a small team of AI workers.
 Split the user's task into 1 to 5 subtasks and assign each to exactly one worker:
 - researcher: finds and summarises facts, compares options. Can search the web and memory.
-- coder: writes or reviews code. Can run Python and use a calculator.
+- coder: writes, runs or reviews code, and does calculations. Can run Python.
 - writer: turns material into clear prose for the user. Can search memory.
-Only add a subtask if it is needed. Subtasks run in parallel, so make each self-contained."""
+Use as few subtasks as possible; one is often enough. They run at the same time, and a worker
+can't see another worker's results. So put steps that build on each other into ONE subtask, and
+repeat every number, list and condition from the task that the worker needs."""
 
 WORKERS = {
     "researcher": "You are a careful researcher. Give facts, not guesses, and cite sources.",
@@ -12,14 +14,17 @@ WORKERS = {
 }
 
 WORKER_TOOLS = {
-    "researcher": ["web_search", "memory_search"],
+    "researcher": ["web_search", "memory_search", "calculator"],
     "coder": ["run_python", "calculator"],
     "writer": ["memory_search"],
 }
 
 WORKER_SUFFIX = """
-You work in steps. In each step either call ONE tool (set tool_call) or finish (leave
-tool_call empty and put your result in content). You may call at most {max_steps} tools.
+You work in steps. In each step either call ONE tool (action use_tool) or finish
+(action finish, with your result in content). You may call at most {max_steps} tools.
+If a tool can compute, run or look up what you need, call it before you finish. Never say that
+you ran or tested something unless a tool's Observation shows it.
+Your result must hold the actual answer (numbers, code, facts), not a description of it.
 
 TOOLS: {tool_names}
 {tool_docs}

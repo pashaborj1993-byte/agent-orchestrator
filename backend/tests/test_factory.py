@@ -1,3 +1,5 @@
+import pytest
+
 from orchestrator.config import Settings
 from orchestrator.llm.factory import build_llm
 
@@ -22,3 +24,9 @@ def test_explicit_mock() -> None:
 def test_blank_keys_count_as_missing() -> None:
     # docker-compose passes OPENAI_API_KEY="" when the variable is unset.
     assert names(Settings(openai_api_key="", anthropic_api_key="  ")) == ["ollama"]
+
+
+def test_paid_model_without_a_price_is_refused() -> None:
+    s = Settings(llm_providers="openai", openai_api_key="sk-test", openai_model="gpt-unknown")
+    with pytest.raises(ValueError, match="no price known"):
+        build_llm(s)

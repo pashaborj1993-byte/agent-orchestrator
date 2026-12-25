@@ -15,20 +15,22 @@ class Plan(BaseModel):
     subtasks: list[Subtask] = Field(min_length=1, max_length=5)
 
 
-class ToolCall(BaseModel):
-    tool: str = Field(description="Name of one of the tools you were given.")
-    input: str = Field(description="The tool's input.")
-
-
 class WorkerStep(BaseModel):
-    """One step of a worker: either call a tool, or give the final result."""
+    """One step of a worker: either call a tool, or give the final result.
+
+    Every field is required and the choice is a field of its own. With an optional tool call,
+    a small model wrote "I will search the web" and then left it out: Llama 3.2 3B used a tool
+    in 0 of 9 tries, and in 6 of 9 with this shape.
+    """
 
     thought: str = Field(description="Brief reasoning for this step.")
-    tool_call: ToolCall | None = Field(
-        default=None, description="Set to call a tool. Leave empty to finish."
+    action: Literal["use_tool", "finish"] = Field(
+        description="use_tool to call a tool now, finish to give your final result."
     )
-    content: str = Field(default="", description="Your final result, when not calling a tool.")
-    confidence: float = Field(default=0.5, ge=0.0, le=1.0, description="How sure you are, 0-1.")
+    tool: str = Field(description="Name of the tool to call. Empty when finishing.")
+    tool_input: str = Field(description="The tool's input. Empty when finishing.")
+    content: str = Field(description="Your final result. Empty when calling a tool.")
+    confidence: float = Field(ge=0.0, le=1.0, description="How sure you are, 0-1.")
 
 
 class FinalAnswer(BaseModel):

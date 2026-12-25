@@ -28,7 +28,7 @@ export function useTask(id: string | null) {
 
 function describe(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 429) return "The queue is full. Try again in a few seconds.";
+    if (err.message === "queue is full") return "The queue is full. Try again in a few seconds.";
     if (err.status === 409) return `Not applied: ${err.message}. Showing the latest state.`;
     return err.message;
   }
@@ -54,6 +54,7 @@ export function useSubmitTask(onCreated?: (id: string) => void) {
         escalation: null,
         attempts: 0,
         version: 0,
+        cost_usd: 0,
         created_at: now,
         updated_at: now,
         pending: true,
@@ -64,6 +65,7 @@ export function useSubmitTask(onCreated?: (id: string) => void) {
     },
     onError: (err, _text, ctx) => {
       if (ctx) removeTask(qc, ctx.tempId);
+      if (err instanceof ApiError && err.status === 402) void qc.invalidateQueries({ queryKey: keys.me });
       toast(describe(err), "error");
     },
     onSuccess: (task, _text, ctx) => {

@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files: [alerts.yml]
+
+scrape_configs:
+  # DNS returns one address per container, so scaled services are all found.
+  - job_name: api
+    dns_sd_configs: [{ names: [api], type: A, port: 8080 }]
+  - job_name: worker
+    dns_sd_configs: [{ names: [worker], type: A, port: 9100 }]
+
+# To be notified, run Alertmanager and add it here:
+# alerting:
+#   alertmanagers: [{ static_configs: [{ targets: ["alertmanager:9093"] }] }]

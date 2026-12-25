@@ -1,0 +1,45 @@
+# A public server with HTTPS. Use it together with the main file (DEPLOY.md):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# The `:?` settings have no default on purpose: without them, nothing starts.
+
+services:
+  caddy:
+    image: caddy:2.11-alpine
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env, for example agents.example.com}
+    volumes:
+      - "./Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "caddydata:/data"
+    depends_on: [ui]
+    restart: unless-stopped
+
+  migrate:
+    environment: &secrets
+      DATABASE_URL: postgresql+asyncpg://orchestrator:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/orchestrator
+
+  api:
+    ports: !reset []
+    environment:
+      <<: *secrets
+      COOKIE_SECURE: "true"
+      SIGNUP_CODE: ${SIGNUP_CODE:?set SIGNUP_CODE in .env, and give it to the people you invite}
+
+  worker:
+    environment: *secrets
+
+  ui:
+    ports: !reset []
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+
+  # Reach these from your own computer: ssh -L 3001:localhost:3001 you@server
+  grafana:
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?set GRAFANA_PASSWORD in .env}
+
+volumes:
+  caddydata:

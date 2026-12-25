@@ -17,6 +17,7 @@ from orchestrator.agents import prompts
 from orchestrator.agents.schemas import FinalAnswer, Plan, Subtask, WorkerStep
 from orchestrator.llm.base import LLM
 from orchestrator.memory.store import MemoryStore
+from orchestrator.runctx import current_run
 from orchestrator.tools.base import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
         if deps.memory is None:
             return {"memories": []}
         try:
-            hits = await deps.memory.search(state["task"], k=deps.recall_k)
+            hits = await deps.memory.search(current_run().user_id, state["task"], k=deps.recall_k)
         except Exception:  # memory is an optimisation; never fail a task over it
             log.exception("memory recall failed")
             return {"memories": []}
@@ -109,12 +110,13 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
         allowed = {t.name for t in tools}
 
         step = await llm.structured(system, transcript, WorkerStep)
-        while step.tool_call is not None and len(traces) < deps.max_tool_steps:
-            call = step.tool_call
-            tool = deps.tools.get(call.tool) if call.tool in allowed else None
-            output = await tool.run(call.input) if tool else f"ERROR: unknown tool {call.tool!r}"
-            traces.append(ToolTrace(tool=call.tool, input=call.input, output=output))
-            transcript += f"\n\nCalled {call.tool}({call.input!r})\nObservation:\n{output}"
+        while step.action == "use_tool" and len(traces) < deps.max_tool_steps:
+            tool = deps.tools.get(step.tool) if step.tool in allowed else None
+            output = (
+                await tool.run(step.tool_input) if tool else f"ERROR: unknown tool {step.tool!r}"
+            )
+            traces.append(ToolTrace(tool=step.tool, input=step.tool_input, output=output))
+            transcript += f"\n\nCalled {step.tool}({step.tool_input!r})\nObservation:\n{output}"
             if len(traces) == deps.max_tool_steps:
                 transcript += "\n\nTool budget used up. Give your final result now."
             step = await llm.structured(system, transcript, WorkerStep)

@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import statistics
 import time
+import uuid
 from datetime import datetime
 
 import httpx
@@ -24,6 +25,8 @@ async def main() -> None:
     args = p.parse_args()
 
     async with httpx.AsyncClient(base_url=args.url, timeout=30) as client:
+        signup = {"email": f"load-{uuid.uuid4().hex}@example.com", "password": "load test 123"}
+        (await client.post("/auth/signup", json=signup)).raise_for_status()
         t0 = time.perf_counter()
         sem = asyncio.Semaphore(50)
 

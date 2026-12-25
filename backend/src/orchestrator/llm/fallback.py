@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+from orchestrator import metrics
 from orchestrator.llm.base import LLM, AllProvidersFailedError, T
 
 log = logging.getLogger(__name__)
@@ -56,17 +57,22 @@ class FallbackLLM:
             breaker = self._breakers[provider.name]
             if not breaker.allow():
                 errors[provider.name] = "circuit open"
+                metrics.LLM_CALLS.labels(provider.name, "skipped").inc()
                 continue
+            start = time.monotonic()
             try:
                 result = await asyncio.wait_for(
                     provider.structured(system, user, schema), timeout=self.timeout_s
                 )
             except Exception as exc:  # noqa: BLE001 - any provider error triggers fallback
                 breaker.record_failure()
+                metrics.LLM_CALLS.labels(provider.name, "error").inc()
                 errors[provider.name] = f"{type(exc).__name__}: {exc}"[:200]
                 log.warning("provider %s failed, falling back: %s", provider.name, exc)
                 continue
             breaker.record_success()
+            metrics.LLM_CALLS.labels(provider.name, "ok").inc()
+            metrics.LLM_SECONDS.labels(provider.name).observe(time.monotonic() - start)
             self.served[provider.name] += 1
             return result
         raise AllProvidersFailedError(errors)

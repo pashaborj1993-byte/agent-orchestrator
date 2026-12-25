@@ -12,8 +12,10 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 
 RUN useradd --create-home --uid 1000 app
+# Each process writes its metrics here; the processes of one container are added up.
+RUN install -d -o app -g app /metrics
 USER app
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" PROMETHEUS_MULTIPROC_DIR=/metrics
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --retries=3 \
   CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://localhost:8080/health/live')" || exit 1

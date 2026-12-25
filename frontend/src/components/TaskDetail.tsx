@@ -1,5 +1,6 @@
 import type { Task } from "../api/client";
 import { useCancel, useTask } from "../hooks/useTasks";
+import { usd } from "../format";
 import { ReviewPanel } from "./ReviewPanel";
 import { StatusBadge } from "./StatusBadge";
 
@@ -18,6 +19,7 @@ export function TaskDetail({ id, step }: { id: string; step?: string }) {
         <div className="detail-meta">
           <StatusBadge status={task.status} pending={task.pending} />
           {task.status === "running" && step && <span className="muted small">step: {step}</span>}
+          {task.cost_usd > 0 && <span className="muted small">cost: {usd(task.cost_usd)}</span>}
           {cancellable && (
             <button className="link" onClick={() => cancel.mutate({ task })}>
               Cancel

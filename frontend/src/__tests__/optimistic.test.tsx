@@ -23,11 +23,22 @@ function makeTask(over: Partial<Task> = {}): Task {
     },
     attempts: 1,
     version: 4,
+    cost_usd: 0,
     created_at: "2026-12-15T10:00:00Z",
     updated_at: "2026-12-15T10:00:00Z",
     ...over,
   };
 }
+
+const ME = {
+  email: "ada@example.com",
+  spent_usd: 1.25,
+  budget_usd: 5,
+  resets_at: "2027-01-01T00:00:00Z",
+  max_active_tasks: 3,
+  models: [{ model: "model-x", calls: 7, input_tokens: 1000, output_tokens: 500, cost_usd: 1.25 }],
+};
+let me: () => Response;
 
 type Handler = (url: string, init?: RequestInit) => Promise<Response> | Response;
 let handler: Handler;
@@ -44,8 +55,9 @@ function deferred() {
 }
 
 beforeEach(() => {
+  me = () => json(ME);
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
-    Promise.resolve(handler(String(input), init)),
+    Promise.resolve(String(input).endsWith("/me") ? me() : handler(String(input), init)),
   );
 });
 
@@ -203,5 +215,59 @@ describe("live events", () => {
     const before = vi.mocked(fetch).mock.calls.length;
     act(() => FakeEventSource.instances[0].emit("task", { type: "started", task_id: "t1", status: "running", version: 8 }));
     expect(vi.mocked(fetch).mock.calls.length).toBe(before);
+  });
+});
+
+describe("signing in", () => {
+  const signedOut = () => json({ detail: "sign in first" }, 401);
+
+  it("shows the sign-in page, then the workspace", async () => {
+    me = signedOut;
+    handler = (url) => {
+      if (url.endsWith("/auth/signin")) me = () => json(ME);
+      return url.endsWith("/auth/signin") ? new Response(null, { status: 204 }) : json([]);
+    };
+    renderApp();
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a long password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(/No tasks yet/)).toBeInTheDocument();
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument();
+    expect(screen.getByText(/\$1\.25 of \$5\.00/)).toBeInTheDocument();
+  });
+
+  it("explains a wrong password and stays on the page", async () => {
+    me = signedOut;
+    handler = () => json({ detail: "Wrong email or password." }, 401);
+    renderApp();
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "nope");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wrong email or password.");
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  });
+
+  it("removes the previous user's tasks when the session ends", async () => {
+    handler = (url) =>
+      url.endsWith("/tasks?limit=50") ? json([makeTask()]) : json({ detail: "sign in first" }, 401);
+    renderApp();
+    await userEvent.click(await screen.findByText("Research quantum things"));
+    // Opening the task answered 401: the session is over.
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByText("Research quantum things")).not.toBeInTheDocument();
+  });
+
+  it("says why a task was refused when the budget is used up", async () => {
+    handler = (_url, init) =>
+      init?.method === "POST"
+        ? json({ detail: "You have used up your budget for this month." }, 402)
+        : json([]);
+    renderApp();
+    await userEvent.type(await screen.findByLabelText("New task"), "Write a haiku");
+    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    expect(await screen.findByText(/used up your budget/)).toBeInTheDocument();
+    expect(screen.getByLabelText("New task")).toHaveValue("Write a haiku");
+    expect(screen.getByText(/Select a task/)).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   });
 });
