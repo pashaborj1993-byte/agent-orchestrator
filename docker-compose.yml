@@ -14,6 +14,7 @@ x-env: &app-env
   # auto = OpenAI -> Anthropic -> Ollama (only those with keys). Use "mock" to run offline.
   LLM_PROVIDERS: ${LLM_PROVIDERS:-auto}
   OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.1-terra}
+  OPENAI_COMPATIBLE_URL: ${OPENAI_COMPATIBLE_URL:-}
   ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
   MODEL_PRICES: ${MODEL_PRICES:-}
   LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-8000}

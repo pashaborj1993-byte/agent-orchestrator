@@ -38,6 +38,17 @@ flowchart LR
     G --> LLM{{OpenAI → Anthropic → Ollama}}
 ```
 
+## With real models
+
+| Model (through OpenRouter) | Correct | Time per task | Cost of all five |
+|---|---|---|---|
+| GPT-6.1 Terra | 5 of 5 | 11 to 64 s | $0.033 |
+| Claude Sonnet 5.5 | 5 of 5 | 7 to 19 s | $0.079 |
+
+Five small tasks with answers that can be checked, one run each
+([script](scripts/real_model_test.py), [output](docs/real-model-test.txt)). That shows the system
+works; it is not a benchmark of the models. The recorded cost matched OpenRouter's bill.
+
 ## Performance: measured, not claimed
 
 One 4-vCPU VM ran everything, including the load generator, with a mock model at 0.5 s per
@@ -361,7 +372,7 @@ make e2e attack                                             # against the runnin
 - [x] **M5** React UI with optimistic updates and rollback
 - [x] **M6** Load tests with measured thresholds
 - [x] **M7** Accounts, budgets, sandbox, monitoring, migrations, deployment
-- [ ] **M8** Published test with paid models ([`real_model_test.py`](scripts/real_model_test.py) is ready to run)
+- [x] **M8** Test with real models: [5 of 5 correct](docs/real-model-test.txt) with GPT-6.1 Terra and with Claude Sonnet 5.5
 
 ## License
 
