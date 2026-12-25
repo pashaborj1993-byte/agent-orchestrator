@@ -96,6 +96,11 @@ Create an account in the UI, and start a task. To put it on a public server, see
 No API keys? Run a local model instead:
 `docker compose --profile local-llm up --build`.
 
+The small default model, Llama 3.2 3B, is good enough to see the system work, not to rely on. In
+one run of [`real_model_test.py`](scripts/real_model_test.py) on 4 CPU cores it ran real code in
+the sandbox and recovered from its errors, but got 2 of the 4 finished answers wrong. Set
+`LLM_MAX_OUTPUT_TOKENS=600` with it, because it sometimes rambles until the time limit.
+
 | Endpoint | Purpose |
 |---|---|
 | `POST /auth/signup`, `/auth/signin`, `/auth/signout` | Accounts. Signing in sets a cookie that every call below needs |
@@ -356,7 +361,7 @@ make e2e attack                                             # against the runnin
 - [x] **M5** React UI with optimistic updates and rollback
 - [x] **M6** Load tests with measured thresholds
 - [x] **M7** Accounts, budgets, sandbox, monitoring, migrations, deployment
-- [ ] **M8** Published test with real models ([`real_model_test.py`](scripts/real_model_test.py) is ready to run)
+- [ ] **M8** Published test with paid models ([`real_model_test.py`](scripts/real_model_test.py) is ready to run)
 
 ## License
 

@@ -16,7 +16,16 @@ from orchestrator.config import Settings
 from orchestrator.llm.base import AllProvidersFailedError, TokenUsage, collect_usage
 from orchestrator.llm.factory import build_llm
 
-STEP = json.dumps({"thought": "t", "tool_call": None, "content": "the result", "confidence": 0.8})
+STEP = json.dumps(
+    {
+        "thought": "t",
+        "action": "finish",
+        "tool": "",
+        "tool_input": "",
+        "content": "the result",
+        "confidence": 0.8,
+    }
+)
 
 
 class FakeProvider:

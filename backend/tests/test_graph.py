@@ -42,10 +42,17 @@ class ToolSpammer(MockLLM):
     """Always asks for another tool call, to prove the step budget is enforced."""
 
     async def structured(self, system: str, user: str, schema: type[T]) -> T:
-        from orchestrator.agents.schemas import ToolCall, WorkerStep
+        from orchestrator.agents.schemas import WorkerStep
 
         if schema is WorkerStep:
-            step = WorkerStep(thought="again", tool_call=ToolCall(tool="calculator", input="1+1"))
+            step = WorkerStep(
+                thought="again",
+                action="use_tool",
+                tool="calculator",
+                tool_input="1+1",
+                content="",
+                confidence=0.5,
+            )
             return schema.model_validate(step.model_dump())
         return await super().structured(system, user, schema)
 

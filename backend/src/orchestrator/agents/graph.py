@@ -110,12 +110,13 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
         allowed = {t.name for t in tools}
 
         step = await llm.structured(system, transcript, WorkerStep)
-        while step.tool_call is not None and len(traces) < deps.max_tool_steps:
-            call = step.tool_call
-            tool = deps.tools.get(call.tool) if call.tool in allowed else None
-            output = await tool.run(call.input) if tool else f"ERROR: unknown tool {call.tool!r}"
-            traces.append(ToolTrace(tool=call.tool, input=call.input, output=output))
-            transcript += f"\n\nCalled {call.tool}({call.input!r})\nObservation:\n{output}"
+        while step.action == "use_tool" and len(traces) < deps.max_tool_steps:
+            tool = deps.tools.get(step.tool) if step.tool in allowed else None
+            output = (
+                await tool.run(step.tool_input) if tool else f"ERROR: unknown tool {step.tool!r}"
+            )
+            traces.append(ToolTrace(tool=step.tool, input=step.tool_input, output=output))
+            transcript += f"\n\nCalled {step.tool}({step.tool_input!r})\nObservation:\n{output}"
             if len(traces) == deps.max_tool_steps:
                 transcript += "\n\nTool budget used up. Give your final result now."
             step = await llm.structured(system, transcript, WorkerStep)
