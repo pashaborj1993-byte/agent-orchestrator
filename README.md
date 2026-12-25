@@ -193,6 +193,7 @@ stateDiagram-v2
     queued --> cancelled: cancel
     awaiting_human --> cancelled: cancel
     running --> queued: all model providers down, retry with backoff
+    running --> queued: worker died, lease expired
 ```
 
 - **API never runs agents.** It stores the task, puts its id on a Redis queue and answers
@@ -201,12 +202,23 @@ stateDiagram-v2
   with `Retry-After` instead of piling up and timing out.
 - **Scale out.** `docker compose up --scale worker=8`. Workers share nothing but Redis and
   Postgres.
-- **At-least-once, run-once.** Messages are acknowledged only after the task finishes, so a
-  crashed worker's task is redelivered. Each run starts with a compare-and-set from
-  `queued` to `running`, so a duplicate delivery is a no-op.
+- **Duplicate messages are harmless.** Each run starts with a compare-and-set from `queued`
+  to `running`, so only one worker gets the task.
+- **Worker crashes.** A running task holds a 60 s lease that its worker keeps renewing. If the
+  worker dies, the lease runs out and a sweeper in the API (every 30 s) puts the task back on
+  the queue. The next worker **continues from the last LangGraph checkpoint**, so finished
+  steps are not paid for twice. A task that kills its worker 4 times is marked `failed`.
+- **A worker that froze and came back can't do damage.** Every write from a run checks that the
+  run still owns the task (`attempts` is the fencing token). If not, its result is dropped.
+- **Lost messages.** The task row is stored before the message is sent. If Redis fails in
+  between, or loses its data, the sweeper finds the row and sends the message again.
+- **What is still at-least-once:** the step that was running when a worker died runs again, so
+  a tool call or model call in that step can happen twice. Today's tools only read or compute.
+  A tool that sends or pays would need an idempotency key.
 - **Retries.** If every model provider is down, the task goes back to `queued` and retries
   after 10 s, 20 s and 40 s. Other errors fail the task at once with the error stored.
-- **Time limits.** 300 s soft limit per run, hard kill 30 s later.
+- **Time limits.** A run is stopped and marked `failed` after 300 s. If the process is too
+  stuck to stop itself, Celery kills it 30 s later and the sweeper picks the task up.
 - **Optimistic concurrency.** Review and cancel must send the `version` the client saw. If
   someone else changed the task first, the API answers `409` with the current task, so the
   client can roll back. Two reviewers clicking at once: exactly one wins.

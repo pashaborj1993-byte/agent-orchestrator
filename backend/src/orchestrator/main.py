@@ -20,6 +20,7 @@ from orchestrator.dispatch import CeleryDispatcher, Dispatcher, QueueFullError
 from orchestrator.events import SlowConsumerError
 from orchestrator.health import http_check, postgres_check, redis_check, run_checks
 from orchestrator.llm.base import AllProvidersFailedError
+from orchestrator.recovery import sweep_forever
 from orchestrator.runtime import build_runtime
 from orchestrator.service import InvalidTransitionError, TaskService
 from orchestrator.store.repository import StaleVersionError, TaskNotFoundError
@@ -41,7 +42,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         }
         app.state.service = rt.service
         app.state.dispatcher = CeleryDispatcher(rt.redis, settings.max_queue_depth)
+        sweeper = asyncio.create_task(
+            sweep_forever(rt.service, app.state.dispatcher, settings.sweep_interval_s)
+        )
         yield
+        sweeper.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper
 
 
 class TaskIn(BaseModel):
@@ -149,7 +156,7 @@ def create_app() -> FastAPI:
                 status.HTTP_429_TOO_MANY_REQUESTS, "queue is full", headers={"Retry-After": "5"}
             ) from exc
         task = await service().submit(body.task)
-        await dispatcher().enqueue(task.id)
+        await service().dispatch(task.id, dispatcher())
         return task
 
     @app.post("/tasks/run", tags=["tasks"], response_model=TaskOut)
@@ -187,7 +194,7 @@ def create_app() -> FastAPI:
             return await conflict(task_id, "task changed since you loaded it")
         except InvalidTransitionError as exc:
             return await conflict(task_id, str(exc))
-        await dispatcher().enqueue(task.id)
+        await service().dispatch(task.id, dispatcher())
         return task
 
     @app.post("/tasks/{task_id}/cancel", tags=["tasks"], response_model=TaskOut)

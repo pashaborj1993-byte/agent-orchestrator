@@ -23,10 +23,13 @@ settings = get_settings()
 celery_app = Celery("orchestrator", broker=settings.redis_url)
 celery_app.conf.update(
     task_default_queue="agents",
-    task_acks_late=True,  # a worker crash mid-task -> message is redelivered
+    # Redelivery alone can't finish a crashed task (its row still says `running`): the lease
+    # and the sweeper in recovery.py do that. This only avoids losing messages not yet started.
+    task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,  # long tasks: don't hoard messages on one worker
-    task_soft_time_limit=settings.task_soft_timeout_s,
+    # TaskService stops a run at task_soft_timeout_s and records why. This is the backstop for
+    # a process so stuck that it can't; Celery kills it and the sweeper picks up the task.
     task_time_limit=settings.task_soft_timeout_s + 30,
     broker_transport_options={"visibility_timeout": settings.task_soft_timeout_s + 120},
     task_ignore_result=True,  # state lives in Postgres, not the result backend

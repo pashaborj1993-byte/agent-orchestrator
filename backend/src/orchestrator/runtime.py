@@ -67,5 +67,13 @@ async def build_runtime(
     graph = build_graph(deps, checkpointer=checkpointer)
     events = RedisEventBus(redis)
     stack.push_async_callback(events.close)
-    service = TaskService(repo, graph, memory, events)
+    service = TaskService(
+        repo,
+        graph,
+        memory,
+        events,
+        lease_s=s.task_lease_s,
+        run_timeout_s=s.task_soft_timeout_s,
+        max_recoveries=s.max_recoveries,
+    )
     return Runtime(engine=engine, redis=redis, service=service)
