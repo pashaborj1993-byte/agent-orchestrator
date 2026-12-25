@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     # Queue and human review
     max_queue_depth: int = 1000
     task_timeout_s: int = 300
+    # A running task whose worker is silent this long is given to another worker.
+    task_lease_s: float = 60.0
+    sweep_interval_s: float = 30.0
+    max_recoveries: int = 3
     escalation_threshold: float = 0.6
 
     # Tools

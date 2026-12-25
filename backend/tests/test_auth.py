@@ -1,6 +1,8 @@
 """Accounts, and that one user can never reach another user's data."""
 
+import time
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from orchestrator.auth import SESSION_CACHE_S
 from orchestrator.config import get_settings
 from orchestrator.store.models import LoginSession, User
 
@@ -161,12 +164,31 @@ def test_database_holds_no_usable_secrets(client: TestClient) -> None:
     assert client.cookies["orchestrator_session"] != session.token_hash
 
 
-def test_disabled_user_is_signed_out_at_once(client: TestClient) -> None:
+def test_disabled_user_is_signed_out(client: TestClient) -> None:
     accounts = client.app.state.accounts  # type: ignore[attr-defined]
     client.portal.call(accounts.set_disabled, "ada@example.com", True)  # type: ignore[union-attr]
     assert client.get("/me").status_code == 401
     creds = {"email": "ada@example.com", "password": PASSWORD}
     assert client.post("/auth/signin", json=creds).status_code == 401
+
+
+def test_open_session_ends_soon_after_the_account_is_disabled(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accounts = client.app.state.accounts  # type: ignore[attr-defined]
+    assert client.get("/me").status_code == 200  # the session is now remembered for a moment
+    client.portal.call(accounts.set_disabled, "ada@example.com", True)  # type: ignore[union-attr]
+    later = time.monotonic() + SESSION_CACHE_S
+    monkeypatch.setattr("orchestrator.auth.time", SimpleNamespace(monotonic=lambda: later))
+    assert client.get("/me").status_code == 401
+
+
+def test_signing_out_works_at_once(client: TestClient) -> None:
+    token = client.cookies["orchestrator_session"]
+    assert client.get("/me").status_code == 200
+    assert client.post("/auth/signout").status_code == 204
+    client.cookies.set("orchestrator_session", token)  # as if someone had copied it
+    assert client.get("/me").status_code == 401
 
 
 def test_password_reset_ends_every_session(client: TestClient) -> None:

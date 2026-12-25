@@ -137,7 +137,6 @@ class UsageStore:
                 metrics.LLM_TOKENS.labels(u.model, "input").inc(u.input_tokens)
                 metrics.LLM_TOKENS.labels(u.model, "output").inc(u.output_tokens)
                 metrics.LLM_COST.labels(u.model).inc(cost / MICROS)
-            # Also refreshes updated_at, which tells the sweeper this task is alive.
             await s.execute(
                 update(Task)
                 .where(Task.id == run.task_id)

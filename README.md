@@ -45,16 +45,17 @@ call. Method and raw results are in [`loadtest/`](loadtest/).
 
 | What | Result |
 |---|---|
-| **API, 50 users** | 249 req/s, median 48 ms, 0 errors |
-| **API, 100 users** | 285 req/s, median 160 ms, 0 errors |
-| **API, 200 users** | 314 req/s, median 340 ms, 0 errors. This is the limit of one 4-core box. |
+| **API, 50 users** | 351 req/s, median 10 ms, 0 errors |
+| **API, 100 users** | 407 req/s, median 69 ms, 0 errors |
+| **API, 200 users** | 471 req/s, median 110 ms, 0 errors. This is the limit of one 4-core box. |
 | **Overload** (200 users, queue limit 200) | 2,631 submits: 260 accepted, the rest got a `429` (p99 1.3 s). 0 errors, 0 timeouts |
 | **Worker scaling** | 4 → 8 → 16 → 32 worker processes: **1.9 → 3.7 → 7.2 → 13.9 tasks/s**, almost linear |
 | **Live viewers** | 1,000 open streams: every one got a new task in p99 **486 ms** |
 
 The API rows are from version 0.2. Version 0.1, which had no accounts or limits, handled 619
-req/s with 100 users on this same machine: checking the session and the budget on every
-request costs about half the throughput. The worker scaling row was measured with version 0.1.
+req/s with 100 users on this same machine: checking who
+owns what, the limits and the budget costs about a third of the throughput. The overload and
+live viewer rows were measured just before the crash recovery below was added. The worker scaling row was measured with version 0.1.
 One check with 8 workers on 0.2 gave 3.4 tasks/s.
 
 ### Thresholds and what to do at each
@@ -201,7 +202,8 @@ exact requests against a local fake server.
 - **Everything belongs to a user.** Someone else's task looks like one that doesn't exist
   (`404`). The same holds for live events and for what agents recall from memory.
 - **Sessions** are random tokens in an `HttpOnly`, `SameSite=Strict` cookie. The database keeps
-  only a hash, and signing out deletes it. Passwords are stored with scrypt. Repeated attempts
+  only a hash, and signing out deletes it. Each API process remembers a session for 5 s, so a
+  sign-out or a disabled account can take that long to reach the other processes. Passwords are stored with scrypt. Repeated attempts
   get `429`, counted per address and per account.
 - **Budgets.** Before every model call, the worker checks the user's monthly budget and the one
   for everybody. Afterwards it records the tokens and cost, also for calls that failed. When a
@@ -254,6 +256,7 @@ stateDiagram-v2
     queued --> cancelled: cancel
     awaiting_human --> cancelled: cancel
     running --> queued: all model providers down, retry with backoff
+    running --> queued: worker died, lease expired
 ```
 
 - **API never runs agents.** It stores the task, puts its id on a Redis queue and answers
@@ -262,15 +265,24 @@ stateDiagram-v2
   with `Retry-After` instead of piling up and timing out.
 - **Scale out.** `docker compose up --scale worker=8`. Workers share nothing but Redis and
   Postgres.
-- **At-least-once, run-once.** Messages are acknowledged only after the task finishes, so a
-  crashed worker's task is redelivered. Each run starts with a compare-and-set from
-  `queued` to `running`, so a duplicate delivery is a no-op.
+- **Duplicate messages are harmless.** Each run starts with a compare-and-set from `queued`
+  to `running`, so only one worker gets the task.
+- **Worker crashes.** A running task holds a 60 s lease that its worker keeps renewing. If the
+  worker dies, the lease runs out and a sweeper in the API (every 30 s) puts the task back on
+  the queue. The next worker **continues from the last LangGraph checkpoint**, so finished
+  steps are not paid for twice. A task that kills its worker 4 times is marked `failed`.
+- **A worker that froze and came back can't do damage.** Every write from a run checks that the
+  run still owns the task (`attempts` is the fencing token). If not, its result is dropped.
+- **Lost messages.** The task row is stored before the message is sent. If Redis fails in
+  between, or loses its data, the sweeper finds the row and sends the message again.
+- **What is still at-least-once:** the step that was running when a worker died runs again, so
+  a tool call or model call in that step can happen twice. Today's tools only read or compute.
+  A tool that sends or pays would need an idempotency key.
 - **Retries.** If every model provider is down, the task goes back to `queued` and retries
   after 10 s, 20 s and 40 s. Other errors fail the task at once with the error stored.
-  A retry continues from the last finished step, so nothing is paid for twice.
-- **Lost tasks.** If a worker is killed, its task is put back on the queue about a minute after
-  the time limit, up to three runs. The same check catches messages that Redis lost.
-- **Time limits.** 300 s per run (`TASK_TIMEOUT_S`), hard kill 30 s later.
+- **Time limits.** A run is stopped and marked `failed` after 300 s
+  (`TASK_TIMEOUT_S`). If the process is too
+  stuck to stop itself, Celery kills it 30 s later and the sweeper picks the task up.
 - **Optimistic concurrency.** Review and cancel must send the `version` the client saw. If
   someone else changed the task first, the API answers `409` with the current task, so the
   client can roll back. Two reviewers clicking at once: exactly one wins.

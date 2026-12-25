@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import hmac
 import secrets
+import time
 import uuid
 from base64 import b64decode, b64encode
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,11 @@ from orchestrator.store.models import LoginSession, Task, User
 
 # OWASP's scrypt setting for 32 MB of memory per hash.
 _N, _R, _P = 2**15, 8, 3
+
+# How long an API process may trust a session it has just looked up. Signing out works at once
+# in the process that handles it; another process, or an operator's change, takes this long.
+SESSION_CACHE_S = 5
+_SESSION_CACHE_MAX = 10_000
 
 
 class AuthError(Exception):
@@ -90,6 +96,7 @@ class Accounts:
         self._session = async_sessionmaker(engine, expire_on_commit=False)
         self._limiter = limiter
         self._lifetime = timedelta(days=session_days)
+        self._seen: dict[str, tuple[float, User]] = {}  # token hash -> (trusted until, user)
 
     async def create(self, email: str, password: str) -> User:
         user = User(
@@ -138,23 +145,36 @@ class Accounts:
         return token
 
     async def user_for(self, token: str) -> User | None:
+        if not token:
+            return None
+        key = _token_hash(token)
+        until, seen = self._seen.get(key, (0.0, None))
+        if time.monotonic() < until:
+            return seen
         stmt = (
             select(User)
             .join(LoginSession, LoginSession.user_id == User.id)
             .where(
-                LoginSession.token_hash == _token_hash(token),
+                LoginSession.token_hash == key,
                 LoginSession.expires_at > datetime.now(UTC),
                 User.disabled.is_(False),
             )
         )
         async with self._session() as s:
-            return await s.scalar(stmt)
+            user = await s.scalar(stmt)
+        self._seen.pop(key, None)
+        if user is not None:
+            if len(self._seen) >= _SESSION_CACHE_MAX:
+                self._seen.clear()
+            self._seen[key] = (time.monotonic() + SESSION_CACHE_S, user)
+        return user
 
     async def sign_out(self, token: str) -> None:
         async with self._session() as s, s.begin():
             await s.execute(
                 delete(LoginSession).where(LoginSession.token_hash == _token_hash(token))
             )
+        self._seen.pop(_token_hash(token), None)
 
     # -- used by the command line (cli.py) ---------------------------------------------
 

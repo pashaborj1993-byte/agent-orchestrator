@@ -1,6 +1,6 @@
 import enum
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
@@ -18,8 +18,8 @@ class TaskStatus(enum.StrEnum):
     CANCELLED = "cancelled"
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
+def now(offset_s: float = 0) -> datetime:
+    return datetime.now(UTC) + timedelta(seconds=offset_s)
 
 
 class Base(DeclarativeBase):
@@ -38,7 +38,7 @@ class User(Base):
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
     # Overrides USER_MONTHLY_BUDGET_USD for this user. Money is stored in millionths of a USD.
     budget_micros: Mapped[int | None] = mapped_column(BigInteger, default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class LoginSession(Base):
@@ -87,15 +87,21 @@ class Task(Base):
     error: Mapped[str | None] = mapped_column(Text, default=None)
     # Set while a human must review: what is uncertain, and later their decision.
     escalation: Mapped[dict[str, Any] | None] = mapped_column(JsonType, default=None)
+    # Goes up each time a worker claims the task, so it also tells one run from the next:
+    # a run may only write while `attempts` is still the number it claimed (a fencing token).
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # While running: the worker must renew this, or the task counts as abandoned.
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Runs lost to a dead worker. A task that keeps killing workers is failed, not retried.
+    recoveries: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # While queued: when its message reached the queue. None means it may never have been sent.
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # Incremented on every write. Clients send it back to detect lost updates
     # (optimistic concurrency), which the UI's optimistic updates rely on.
     version: Mapped[int] = mapped_column(Integer, default=1)
     cost_micros: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_now, onupdate=_now
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
     __table_args__ = (
         Index("ix_tasks_status_created", "status", "created_at"),
