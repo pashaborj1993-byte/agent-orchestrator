@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from orchestrator.agents.schemas import WorkerStep
+from orchestrator.agents.schemas import Plan, WorkerStep
 from orchestrator.config import Settings
 from orchestrator.llm.base import AllProvidersFailedError, TokenUsage, collect_usage
 from orchestrator.llm.factory import build_llm
@@ -97,6 +97,22 @@ async def test_answer_and_token_counts(fake: FakeProvider, provider: str) -> Non
     assert used == [TokenUsage(model, 100, 20)]
 
 
+async def test_openai_compatible_service(
+    fake: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENAI_API_BASE")
+    s = settings("openai").model_copy(
+        update={
+            "openai_compatible_url": fake.url + "/v1",
+            "openai_model": "openai/some-model",
+            "model_prices": {"openai/some-model": (1.0, 5.0)},
+        }
+    )
+    step = await build_llm(s).structured("system", "user", WorkerStep)
+    assert step.content == "the result"
+    assert fake.requests[0]["model"] == "openai/some-model"
+
+
 async def test_anthropic_request_uses_schema_output_not_forced_tools(fake: FakeProvider) -> None:
     # Claude Sonnet 5.5 answers 400 to a forced tool_choice.
     s = settings("anthropic")
@@ -115,12 +131,36 @@ async def test_openai_request_is_a_valid_strict_schema(fake: FakeProvider) -> No
     assert fmt["strict"] is True
     # Strict schemas need every field listed as required, and no default values.
     assert set(fmt["schema"]["required"]) == set(fmt["schema"]["properties"])
+    assert fmt["schema"]["additionalProperties"] is False
     assert '"default"' not in json.dumps(fmt["schema"])
     assert req["max_completion_tokens"] == s.llm_max_output_tokens
 
 
-async def test_unusable_answer_fails_but_is_still_paid_for(fake: FakeProvider) -> None:
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+async def test_unusable_answer_fails_but_is_still_paid_for(
+    fake: FakeProvider, provider: str
+) -> None:
     fake.text = "Sorry, I can't"
     with collect_usage() as used, pytest.raises(AllProvidersFailedError):
-        await build_llm(settings("anthropic")).structured("system", "user", WorkerStep)
+        await build_llm(settings(provider)).structured("system", "user", WorkerStep)
     assert [u.output_tokens for u in used] == [20]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+async def test_only_the_first_of_several_steps_counts(fake: FakeProvider, provider: str) -> None:
+    fake.text = STEP + "\n" + STEP.replace("the result", "an imagined later step")
+    step = await build_llm(settings(provider)).structured("system", "user", WorkerStep)
+    assert step.content == "the result"
+
+
+async def test_openai_nested_schema_is_strict_too(fake: FakeProvider) -> None:
+    subtask = {"worker": "coder", "instruction": "do it"}
+    fake.text = json.dumps({"rationale": "r", "subtasks": [subtask]})
+    plan = await build_llm(settings("openai")).structured("system", "user", Plan)
+    assert plan.subtasks[0].instruction == "do it"
+    schema = fake.requests[0]["response_format"]["json_schema"]["schema"]
+    item = schema["properties"]["subtasks"]["items"]
+    if "$ref" in item:
+        item = schema["$defs"]["Subtask"]
+    assert item["additionalProperties"] is False
+    assert set(item["required"]) == {"worker", "instruction"}

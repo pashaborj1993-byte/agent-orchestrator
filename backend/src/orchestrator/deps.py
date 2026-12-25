@@ -18,7 +18,8 @@ from orchestrator.tools.web_search import WebSearch
 def build_embedder(s: Settings) -> Embedder:
     choice = s.embeddings
     if choice == "auto":
-        choice = "openai" if has_secret(s.openai_api_key) else "hash"
+        own_key = has_secret(s.openai_api_key) and not s.openai_compatible_url
+        choice = "openai" if own_key else "hash"
     if choice == "openai":
         from langchain_openai import OpenAIEmbeddings
 

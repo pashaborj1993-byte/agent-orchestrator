@@ -55,7 +55,7 @@ class State(TypedDict, total=False):
 class WorkerInput(TypedDict):
     task: str
     index: int
-    subtask: Subtask
+    subtask: dict[str, Any]  # Subtask.model_dump(), for the same reason as State.plan
 
 
 @dataclass
@@ -93,12 +93,12 @@ def build_graph(deps: AgentDeps, **compile_kwargs: Any) -> CompiledStateGraph[An
 
     def fan_out(state: State) -> list[Send]:
         return [
-            Send("worker", WorkerInput(task=state["task"], index=i, subtask=s))
+            Send("worker", WorkerInput(task=state["task"], index=i, subtask=s.model_dump()))
             for i, s in enumerate(Plan.model_validate(state["plan"]).subtasks)
         ]
 
     async def worker(inp: WorkerInput) -> State:
-        sub = inp["subtask"]
+        sub = Subtask.model_validate(inp["subtask"])
         tools = deps.tools.subset(prompts.WORKER_TOOLS[sub.worker])
         system = prompts.WORKERS[sub.worker] + prompts.WORKER_SUFFIX.format(
             max_steps=deps.max_tool_steps,

@@ -41,6 +41,7 @@ def _provider(name: str, s: Settings) -> LLM:
             ChatOpenAI(
                 model=s.openai_model,
                 api_key=s.openai_api_key,
+                base_url=s.openai_compatible_url or None,
                 max_retries=1,
                 max_tokens=s.llm_max_output_tokens,  # type: ignore[call-arg]
             ),

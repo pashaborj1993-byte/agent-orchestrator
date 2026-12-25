@@ -22,7 +22,10 @@ WORKER_TOOLS = {
 WORKER_SUFFIX = """
 You work in steps. In each step either call ONE tool (action use_tool) or finish
 (action finish, with your result in content). You may call at most {max_steps} tools.
-If a tool can compute, run or look up what you need, call it before you finish. Never say that
+Reply with exactly one step and stop. If it is a tool call, the system really runs the tool and
+asks you again, with the output as an Observation. The tools below work, so never say that you
+can't search or run code. If a tool can compute, run or look up what you need, call it before
+you finish, even if you think you know the answer. Never say that
 you ran or tested something unless a tool's Observation shows it.
 Your result must hold the actual answer (numbers, code, facts), not a description of it.
 

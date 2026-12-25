@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     # Caps the cost of a single call. Includes the model's hidden reasoning, so don't go too low.
     llm_max_output_tokens: int = 8000
     openai_model: str = "gpt-6.1-terra"
+    # Another service with the same API, such as OpenRouter. The key and model are then its own.
+    openai_compatible_url: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
     ollama_model: str = "llama3.2:3b"
     mock_latency_s: float = 0.0
